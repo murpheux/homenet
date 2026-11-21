@@ -11,11 +11,6 @@ output "agentgateway_service_name" {
   value       = docker_service.agentgateway.name
 }
 
-output "agentgateway_service_replica_id" {
-  description = "AgentGateway service replica/task ID (endpoint_spec replicated replica)"
-  value       = docker_service.agentgateway.endpoint_spec[0].virtual_ips[0].virtual_ip
-}
-
 # Data Volume (SQLite state database)
 output "agentgateway_state_volume" {
   description = "AgentGateway SQLite state database local volume name"

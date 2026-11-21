@@ -79,6 +79,49 @@ llm:
               window:
                 rolling: 24h
               onBudgetExceeded: Block
+        - keyHash: sha256:b7c4919fa66df9745902e4185227dc044d05867eca26b8c07f66b3616a20cdcb
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...yFQE
+            name: openclaw-gw-user
+          allowedModels:
+            - llm-studio/*
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 2
+              window:
+                rolling: 1d
+              onBudgetExceeded: Block
+        - keyHash: sha256:b7c4919fa66df9745902e4185227dc044d05867eca26b8c07f66b3616a20cdcb
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...yFQE
+            name: opencode-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 2
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - metadata:
+            user: shell
+            name: ai-asst-gw-user
+          key: agw_sk_XGBAoBuFmpXm2dzzAg0Yko8ekDeOyFQE
+          allowedModels:
+            - deepseek-*
+            - openai/*
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 2
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
     guardrails:
       request:
         # scope pinned to the v1.5/v1.6 default. Adding toolOutput to the reject guard catches
