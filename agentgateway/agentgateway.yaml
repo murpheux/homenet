@@ -79,12 +79,13 @@ llm:
               window:
                 rolling: 24h
               onBudgetExceeded: Block
-        - keyHash: sha256:b7c4919fa66df9745902e4185227dc044d05867eca26b8c07f66b3616a20cdcb
+        - keyHash: sha256:eb03df1f5cad67310147ce56e71f4835afb1712b2e57faf903f06faa6e781de0
           metadata:
-            agentgateway.dev/keyHint: agw_sk_...yFQE
+            agentgateway.dev/keyHint: agw_sk_...IlpI
+            user: standard
             name: openclaw-gw-user
           allowedModels:
-            - llm-studio/*
+            - lms/*
           budgets:
             - name: daily-usage-cap
               limit:
@@ -93,9 +94,10 @@ llm:
               window:
                 rolling: 1d
               onBudgetExceeded: Block
-        - keyHash: sha256:b7c4919fa66df9745902e4185227dc044d05867eca26b8c07f66b3616a20cdcb
+        - keyHash: sha256:f8e630fe43e859f9170b5ebe8bf1f7f03dc6d73e7c0234157e8c5de90582d851
           metadata:
-            agentgateway.dev/keyHint: agw_sk_...yFQE
+            agentgateway.dev/keyHint: agw_sk_...FgYi
+            user: standard
             name: opencode-gw-user
           allowedModels:
             - "*"
@@ -107,10 +109,11 @@ llm:
               window:
                 rolling: 1d
               onBudgetExceeded: Audit
-        - metadata:
-            user: shell
+        - keyHash: sha256:146ecd2175cd2c70e66ae2d952e0b238a88737cdd7f04b3f055fe66bd3140704
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...ShLp
+            user: standard
             name: ai-asst-gw-user
-          key: agw_sk_XGBAoBuFmpXm2dzzAg0Yko8ekDeOyFQE
           allowedModels:
             - deepseek-*
             - openai/*
