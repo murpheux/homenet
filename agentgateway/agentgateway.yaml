@@ -85,7 +85,8 @@ llm:
             user: standard
             name: openclaw-gw-user
           allowedModels:
-            - lms/*
+            - deepseek-flash
+            - anthropic/claude-haiku-5.5
           budgets:
             - name: daily-usage-cap
               limit:
@@ -115,8 +116,17 @@ llm:
             user: standard
             name: ai-asst-gw-user
           allowedModels:
+            - lms/*
             - deepseek-*
+            - gpt-*
+            - gemini-*
+            - claude-*
+            # openrouter
             - openai/*
+            - anthropic/*
+            - z-ai/*
+            - xiaomi/*
+            - minimax/*
           budgets:
             - name: daily-usage-cap
               limit:

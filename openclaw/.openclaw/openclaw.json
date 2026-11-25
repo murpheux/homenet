@@ -1,0 +1,352 @@
+{
+  "wizard": {
+    "securityAcknowledgedAt": "2026-09-07T14:29:30.903Z",
+    "accessMode": "guarded",
+    "lastRunAt": "2026-11-11T16:52:59.673Z",
+    "lastRunVersion": "2026.9.2",
+    "lastRunCommand": "doctor",
+    "lastRunMode": "local"
+  },
+  "telemetry": {
+    "enabled": false,
+    "consentedAt": "2026-09-07T14:29:33.968Z"
+  },
+  "meta": {
+    "migrations": {
+      "modelPolicyAllowlist": true,
+      "utilityModelSeparation": true
+    },
+    "lastTouchedVersion": "2026.11.3"
+  },
+  "gateway": {
+    "mode": "local",
+    "auth": {
+      "mode": "token",
+      "token": "L2Nfj9zikfQPMLrWX2xH!JuHHobT@GbW!_*YLNHigx-cBozXQL24PFg9ary7L4Fb"
+    },
+    "port": 18789,
+    "bind": "lan",
+    "controlUi": {
+      "allowedOrigins": [
+        "http://localhost:18789",
+        "http://127.0.0.1:18789"
+      ]
+    }
+  },
+  "agents": {
+    "defaults": {
+      "authInheritance": {
+        "agentId": "main"
+      },
+      "workspace": "/home/murpheux/.openclaw/workspace",
+      "model": {
+        "primary": "agentgateway/deepseek-flash"
+      },
+      "thinkingDefault": "low"
+    },
+    "entries": {
+      "horus": {
+        "name": "horus",
+        "workspace": "/home/murpheux/.openclaw/workspace",
+        "agentDir": "/home/murpheux/.openclaw/agents/horus/agent",
+        "identity": {
+          "name": "horus",
+          "emoji": "🐬"
+        },
+        "model": {
+          "fallbacks": [
+            "agentgateway/anthropic/claude-haiku-5-5"
+          ]
+        }
+      }
+    }
+  },
+  "tools": {
+    "profile": "coding"
+  },
+  "plugins": {
+    "entries": {
+      "anthropic": {
+        "enabled": true,
+        "config": {
+          "sessionCatalog": {
+            "enabled": true
+          }
+        }
+      },
+      "github-copilot": {
+        "config": {}
+      },
+      "huggingface": {
+        "config": {
+          "discovery": {
+            "enabled": true
+          }
+        }
+      },
+      "ollama": {
+        "config": {
+          "discovery": {
+            "enabled": true
+          },
+          "nodeInference": {
+            "enabled": true
+          }
+        },
+        "enabled": true
+      },
+      "telegram": {
+        "enabled": true
+      },
+      "whatsapp": {
+        "enabled": false
+      },
+      "imessage": {
+        "enabled": true
+      },
+      "slack": {
+        "enabled": true
+      },
+      "discord": {
+        "enabled": true,
+        "config": {}
+      },
+      "lobster": {
+        "enabled": true
+      },
+      "agentmail": {
+        "enabled": false,
+        "config": {
+          "apiKey": {
+            "source": "store",
+            "provider": "default",
+            "id": "AGENTMAIL_API_KEY"
+          }
+        }
+      }
+    }
+  },
+  "auth": {
+    "profiles": {}
+  },
+  "hooks": {
+    "internal": {
+      "entries": {
+        "session-memory": {
+          "enabled": true
+        }
+      }
+    }
+  },
+  "models": {
+    "providers": {
+      "agentgateway": {
+        "baseUrl": "https://10.10.2.80:9443/v1",
+        "apiKey": {
+          "source": "store",
+          "provider": "default",
+          "id": "AGENTGATEWAY_API_KEY"
+        },
+        "api": "openai-completions",
+        "models": [
+          {
+            "id": "anthropic/claude-opus-5-5",
+            "name": "Claude Opus 5.5"
+          },
+          {
+            "id": "anthropic/claude-sonnet-5.5",
+            "name": "Claude Sonnet 5.5"
+          },
+          {
+            "id": "anthropic/claude-haiku-5-5",
+            "name": "Claude Haiku 5.5"
+          },
+          {
+            "id": "deepseek-flash",
+            "name": "DeepSeek V4.1 Flash 1017"
+          }
+        ]
+      }
+    }
+  },
+  "channels": {
+    "telegram": {
+      "enabled": true,
+      "botToken": "8994184613:AAGVi9tytt-XIujDPFLeT4niBt2mrzVjh-w",
+      "contextVisibility": "all",
+      "allowFrom": [
+        "6261900965"
+      ],
+      "dmPolicy": "allowlist",
+      "groups": {
+        "*": {
+          "requireMention": true
+        }
+      },
+      "groupAllowFrom": [
+        "6261900965"
+      ]
+    },
+    "slack": {
+      "enabled": true,
+      "mode": "socket",
+      "botToken": {
+        "source": "store",
+        "provider": "default",
+        "id": "SLACK_BOT_TOKEN"
+      },
+      "appToken": {
+        "source": "store",
+        "provider": "default",
+        "id": "SLACK_APP_TOKEN"
+      },
+      "dmPolicy": "allowlist",
+      "groupPolicy": "allowlist",
+      "allowFrom": [
+        "U0BUWDYBEDD"
+      ]
+    },
+    "discord": {
+      "enabled": true,
+      "token": {
+        "source": "store",
+        "provider": "default",
+        "id": "DISCORD_BOT_TOKEN"
+      },
+      "dmPolicy": "allowlist",
+      "groupPolicy": "allowlist",
+      "allowFrom": [
+        "840242350344634419"
+      ]
+    },
+    "agentmail": {
+      "enabled": false,
+      "apiKey": {
+        "source": "store",
+        "provider": "default",
+        "id": "AGENTMAIL_API_KEY"
+      },
+      "inboxId": "murpheux-openclaw@agentmail.to",
+      "dmPolicy": "allowlist",
+      "allowFrom": [
+        "dapo.onawole@gmail.com"
+      ]
+    }
+  },
+  "ui": {
+    "prefs": {
+      "sidebarEntries": [
+        "route:cron",
+        "route:plugins",
+        "route:sessions",
+        "route:activity",
+        "route:meetings",
+        "route:apps",
+        "route:portals",
+        "route:tasks",
+        "route:usage",
+        "route:dashboards"
+      ]
+    }
+  },
+  "skills": {
+    "entries": {
+      "1password": {
+        "enabled": false
+      },
+      "blogwatcher": {
+        "enabled": false
+      },
+      "blucli": {
+        "enabled": false
+      },
+      "camsnap": {
+        "enabled": false
+      },
+      "coding-agent": {
+        "enabled": false
+      },
+      "eightctl": {
+        "enabled": false
+      },
+      "gemini": {
+        "enabled": false
+      },
+      "gh-issues": {
+        "enabled": false
+      },
+      "gifgrep": {
+        "enabled": false
+      },
+      "github": {
+        "enabled": false
+      },
+      "gog": {
+        "enabled": false
+      },
+      "goplaces": {
+        "enabled": false
+      },
+      "himalaya": {
+        "enabled": false
+      },
+      "mcporter": {
+        "enabled": false
+      },
+      "model-usage": {
+        "enabled": false
+      },
+      "nano-pdf": {
+        "enabled": false
+      },
+      "obsidian": {
+        "enabled": false
+      },
+      "openai-whisper": {
+        "enabled": false
+      },
+      "openai-whisper-api": {
+        "enabled": false
+      },
+      "openhue": {
+        "enabled": false
+      },
+      "oracle": {
+        "enabled": false
+      },
+      "ordercli": {
+        "enabled": false
+      },
+      "sag": {
+        "enabled": false
+      },
+      "sherpa-onnx-tts": {
+        "enabled": false
+      },
+      "songsee": {
+        "enabled": false
+      },
+      "sonoscli": {
+        "enabled": false
+      },
+      "spotify-player": {
+        "enabled": false
+      },
+      "summarize": {
+        "enabled": false
+      },
+      "trello": {
+        "enabled": false
+      },
+      "video-frames": {
+        "enabled": false
+      },
+      "wacli": {
+        "enabled": false
+      },
+      "xurl": {
+        "enabled": false
+      }
+    }
+  }
+}

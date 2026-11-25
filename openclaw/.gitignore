@@ -1,0 +1,6 @@
+op.env
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+.env
