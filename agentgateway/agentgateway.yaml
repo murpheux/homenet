@@ -300,15 +300,28 @@ mcp:
   gateways:
     - default
   targets:
+    # Remote HTTP MCPs (run as separate Swarm services)
     - name: github
-      stdio:
-        cmd: npx
-        args:
-          - -y
-          - "@modelcontextprotocol/server-github"
-    - name: onepassword
-      stdio:
-        cmd: op
-        args:
-          - mcp
-          - server
+      mcp:
+        host: http://mcp-github:8082/mcp
+
+    - name: terraform
+      mcp:
+        host: http://mcp-terraform:8080/mcp
+
+    - name: context7
+      mcp:
+        host: http://mcp-context7:8080/mcp
+
+    # Microsoft Learn - Already hosted by Microsoft, no local service needed
+    - name: mslearn
+      sse:
+        host: https://learn.microsoft.com/api/mcp
+
+    # AWS Docs - Requires uvx (Python + Rust toolchain) not in stock image
+    # Skipped for now; can be added later with custom image if needed
+    # - name: awsdocs
+    #   stdio:
+    #     cmd: uvx
+    #     args:
+    #       - awslabs.aws-documentation-mcp-server@latest

@@ -78,14 +78,31 @@ variable "lm_studio_api_key" {
   sensitive   = true
 }
 
+# MCP credentials
+variable "github_pat" {
+  description = "GitHub Personal Access Token for GitHub MCP (remote HTTP service)"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "terraform_cloud_token" {
+  description = "Terraform Cloud API token for Terraform MCP (remote HTTP service)"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
 # 1. Config files as Swarm configs, from the repo.
 # They used to come from an NFS share mounted at /config. A slow or unreachable NFS
 # server blocked container start (task stuck in "Starting", no logs, port refused).
 # Configs are content-hashed: a changed file creates a new config and rolls the service.
 locals {
   agentgateway_config_files = {
-    agentgateway_yaml = "${path.module}/agentgateway.yaml"
-    base_costs_json   = "${path.module}/base-costs.json"
+    agentgateway_yaml                   = "${path.module}/agentgateway.yaml"
+    base_costs_json                     = "${path.module}/base-costs.json"
+    mcp_agent_instructions_index_js     = "${path.module}/mcp-servers/agent-instructions/index.js"
+    mcp_agent_instructions_package_json = "${path.module}/mcp-servers/agent-instructions/package.json"
   }
 }
 
@@ -157,6 +174,14 @@ resource "docker_secret" "agentgateway" {
   }
 }
 
+# Shared overlay network so agentgateway can reach the remote MCP services by
+# Swarm service DNS. Without it, tasks fall back to the default bridge and have
+# no VIP or DNS record (agentgateway then fails with "DNS resolution failed").
+resource "docker_network" "mcp_net" {
+  name   = "mcp-net"
+  driver = "overlay"
+}
+
 # 2. Docker Swarm Service for Agentgateway
 #
 # The LLM API and the built-in UI run in the SAME agentgateway process on port 9443
@@ -188,6 +213,8 @@ resource "docker_service" "agentgateway" {
         "GEMINI_API_KEY"            = var.gemini_api_key
         "CLAUDE_ENTERPRISE_API_KEY" = var.claude_enterprise_api_key
         "LM_STUDIO_API_KEY"         = var.lm_studio_api_key
+        # MCP stdio server credentials
+        "GITHUB_PAT" = var.github_pat
       }
 
       # Read-only config files (paths referenced by agentgateway.yaml and args).
@@ -203,6 +230,24 @@ resource "docker_service" "agentgateway" {
         config_id   = docker_config.agentgateway["base_costs_json"].id
         config_name = docker_config.agentgateway["base_costs_json"].name
         file_name   = "/config/base-costs.json"
+        file_uid    = "1000"
+        file_gid    = "1000"
+        file_mode   = 292
+      }
+
+      # MCP server: agent-instructions
+      configs {
+        config_id   = docker_config.agentgateway["mcp_agent_instructions_index_js"].id
+        config_name = docker_config.agentgateway["mcp_agent_instructions_index_js"].name
+        file_name   = "/config/mcp-servers/agent-instructions/index.js"
+        file_uid    = "1000"
+        file_gid    = "1000"
+        file_mode   = 493 # 755 in octal (executable)
+      }
+      configs {
+        config_id   = docker_config.agentgateway["mcp_agent_instructions_package_json"].id
+        config_name = docker_config.agentgateway["mcp_agent_instructions_package_json"].name
+        file_name   = "/config/mcp-servers/agent-instructions/package.json"
         file_uid    = "1000"
         file_gid    = "1000"
         file_mode   = 292
@@ -256,6 +301,10 @@ resource "docker_service" "agentgateway" {
     placement {
       constraints = ["node.hostname == softcraftscarlet"]
     }
+
+    networks_advanced {
+      name = docker_network.mcp_net.id
+    }
   }
 
   mode {
@@ -284,4 +333,155 @@ resource "docker_service" "agentgateway" {
   }
 
   depends_on = [null_resource.agentgateway_state_perms]
+}
+
+# ============================================================================
+# 3. Remote HTTP MCP Services (Option B: separate Swarm services)
+# ============================================================================
+# agentgateway v1.7.0 supports remote MCPs via streamable HTTP.
+# Rather than running MCPs as subprocesses (stdio) in the agentgateway container
+# (which fails due to missing binaries), we deploy them as separate services
+# and agentgateway connects to them via hostname:port on the mcp-net overlay.
+
+# 3a. GitHub MCP Service
+# Provides tools for GitHub operations (search repos, create issues, etc.)
+# Requires GITHUB_PAT environment variable for authentication.
+#
+# Note: No ports are published. MCP is accessed internally via the mcp-net overlay.
+# agentgateway connects to mcp-github:8082 (service DNS), path /mcp.
+resource "docker_service" "mcp_github" {
+  name = "mcp-github"
+
+  task_spec {
+    networks_advanced {
+      name = docker_network.mcp_net.id
+    }
+
+    container_spec {
+      image = "murpheux/github-mcp-server:latest"
+
+      # GitHub MCP runs as stdio by default; we need HTTP/Streamable mode
+      # Command: github-mcp-server http
+      # Listens on 8082, serves /mcp (streamable HTTP)
+      args = ["http"]
+
+      env = {
+        "TZ"         = "America/Edmonton"
+        "GITHUB_PAT" = var.github_pat
+      }
+    }
+
+    restart_policy {
+      condition = "any"
+      delay     = "10s"
+      window    = "60s"
+    }
+
+    placement {
+      constraints = ["node.hostname == softcraftscarlet"]
+    }
+  }
+
+  mode {
+    replicated {
+      replicas = 1
+    }
+  }
+
+  depends_on = [docker_service.agentgateway]
+}
+
+# 3b. Terraform MCP Service
+# Provides tools for Terraform operations (plan, apply, state inspection, etc.)
+# Requires TERRAFORM_CLOUD_TOKEN for Terraform Cloud/Enterprise access.
+#
+# Note: No ports are published. MCP is accessed internally via the mcp-net overlay.
+# agentgateway connects to mcp-terraform:8080 (service DNS), path /mcp.
+resource "docker_service" "mcp_terraform" {
+  name = "mcp-terraform"
+
+  task_spec {
+    networks_advanced {
+      name = docker_network.mcp_net.id
+    }
+
+    container_spec {
+      image = "murpheux/terraform-mcp-server:latest"
+
+      # Terraform MCP supports 'streamable-http' transport
+      # Command: terraform-mcp-server streamable-http --transport-port 8080
+      args = ["streamable-http", "--transport-port", "8080"]
+
+      env = {
+        "TZ"                    = "America/Edmonton"
+        "TERRAFORM_CLOUD_TOKEN" = var.terraform_cloud_token
+      }
+    }
+
+    restart_policy {
+      condition = "any"
+      delay     = "10s"
+      window    = "60s"
+    }
+
+    placement {
+      constraints = ["node.hostname == softcraftscarlet"]
+    }
+  }
+
+  mode {
+    replicated {
+      replicas = 1
+    }
+  }
+
+  depends_on = [docker_service.agentgateway]
+}
+
+# 3c. Context7 MCP Service
+# Serves Context7 library documentation over streamable HTTP (/mcp). No API key.
+#
+# Note: No ports are published. MCP is accessed internally via the mcp-net overlay.
+# agentgateway connects to mcp-context7:8080 (service DNS).
+resource "docker_service" "mcp_context7" {
+  name = "mcp-context7"
+
+  task_spec {
+    container_spec {
+      # Official context7-http image from GitHub Container Registry
+      image = "ghcr.io/lrstanley/context7-http:latest"
+
+      # The image ships CMD ["/app/context7-http"] and no entrypoint. Swarm `args`
+      # replace CMD, so the binary must be named explicitly or runc tries to exec
+      # "--bind-addr" (exit 127). Upstream only serves /mcp (streamable HTTP).
+      command = ["/app/context7-http"]
+      args    = ["--bind-addr", "0.0.0.0:8080"]
+
+      env = {
+        "TZ" = "America/Edmonton"
+      }
+    }
+
+    networks_advanced {
+      name = docker_network.mcp_net.id
+    }
+
+    restart_policy {
+      condition = "any"
+      delay     = "10s"
+      window    = "60s"
+    }
+
+    placement {
+      constraints = ["node.hostname == softcraftscarlet"]
+    }
+  }
+
+  mode {
+    replicated {
+      replicas = 1
+    }
+  }
+
+  depends_on = [docker_service.agentgateway]
 }

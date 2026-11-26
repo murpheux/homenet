@@ -277,7 +277,56 @@ The response `reject` rule blocks ordinary coding answers that mention `kill -9`
 
 ### MCP targets
 
-`mcp.targets` defines `github` (`npx @modelcontextprotocol/server-github`) and `onepassword` (`op mcp server`) as stdio servers. The agentgateway image likely ships neither `npx` nor `op`, and the GitHub server also needs a token, so confirm they work before depending on them.
+agentgateway v1.7.0 supports **stdio-based MCP servers** (subprocess communication via stdin/stdout). The `mcp.targets` section defines:
+
+| Name | Command | Notes |
+|---|---|---|
+| `github` | `npx @modelcontextprotocol/server-github` | Requires `GITHUB_PAT` env var and npm (may need custom image) |
+| `awsdocs` | `uvx awslabs.aws-documentation-mcp-server@latest` | AWS documentation search (requires `uv` - may need custom image) |
+| `terraform` | `docker run hashicorp/terraform-mcp-server` | Terraform registry access (requires Docker socket) |
+| `agent-instructions` | `node /config/mcp-servers/agent-instructions/index.js` | Custom MCP: loads agent instructions from `~/.dotfiles/config/agents/.agents/` (graceful fallback if paths missing) |
+| `onepassword` | `op mcp server` | 1Password CLI integration (pre-installed in container) |
+
+#### MCP Credentials
+
+GitHub MCP requires a Personal Access Token from 1Password:
+
+| Secret | 1Password Location | Environment Variable |
+|---|---|---|
+| GitHub PAT | `private/agentgateway/github-pat` | `GITHUB_PAT` |
+
+Add to `op.env`:
+```bash
+export TF_VAR_github_pat = "op://private/agentgateway/github-pat"
+```
+
+#### Agent Instructions MCP
+
+The `agent-instructions` MCP is a custom stdio server that:
+- Reads `.md` files from `~/.dotfiles/config/agents/.agents/` (if mounted)
+- Exposes them as MCP resources and tools
+- Gracefully returns empty results if directories don't exist
+- Provides tools: `list_agents`, `get_agent_instructions`
+
+**Note:** In the standard Swarm deployment, this MCP works best when host directories are mounted. Currently it gracefully degrades if paths are missing.
+
+#### Custom MCP: Agent Instructions
+
+The `agent-instructions` MCP server reads agent instruction files from `~/.dotfiles/config/agents/.agents/` and exposes them as:
+
+- **Resources:** Each `.md` file is a resource (`agent/<name>`)
+- **Tools:** 
+  - `list_agents`: List all available agents
+  - `get_agent_instructions`: Fetch a specific agent's instructions
+
+**Setup:**
+```zsh
+cd agentgateway && make plan && make apply
+```
+
+The MCP server code is mounted at `/config/mcp-servers/agent-instructions/` inside the container and runs as stdio.
+
+**Usage:** Clients can call `list_agents` to discover available agents, then `get_agent_instructions` to fetch their instructions for context injection.
 
 ## Using with OpenCode
 
@@ -325,6 +374,74 @@ export NODE_EXTRA_CA_CERTS=~/.config/opencode/agentgateway-ca.pem
 Set `AGENTGW_API_KEY` from 1Password, for example with `op run`, rather than exporting it in plain text. Then restart OpenCode and select `agentgw/qwen3-coder` or `agentgw/sonnet-ha` with `/models`.
 
 The certificate's SANs (`DNS:agentgateway.local`, `DNS:scarlet`, `IP:10.10.2.80`, `IP:10.10.2.84`, `IP:10.10.2.110`, `IP:127.0.0.1`) cover every Swarm node address.
+
+## Deploying MCP Updates
+
+When adding or updating MCPs, follow this sequence:
+
+### 1. Validation
+
+```zsh
+cd ~/AI_Workspace/Projects/HomeNet/agentgateway
+bash scripts/validate-config.sh
+```
+
+This checks:
+- YAML syntax in `agentgateway.yaml`
+- Required files and MCP server code exist
+- Terraform variables are defined
+- 1Password references in `op.env` are correct
+
+### 2. Store Secrets in 1Password
+
+For the GitHub MCP, create an entry in the `private` vault:
+
+**GitHub PAT:**
+```zsh
+op item create --category password --title "github-pat" --vault private \
+  --url "https://github.com/settings/personal-access-tokens" \
+  "password=$(pbpaste)"
+```
+
+Then verify `op.env` reference matches this item.
+
+The 1Password MCP uses the authenticated `op` session and needs no additional setup.
+
+### 3. Plan the Deployment
+
+```zsh
+cd ~/AI_Workspace/Projects/HomeNet/agentgateway && make check-secrets && make plan
+```
+
+Review the plan output for:
+- New/updated `docker_config` entries for MCP server files
+- New environment variables (`GITHUB_PAT`, `CONTEXT7_API_KEY`)
+- Service restart (expected when `agentgateway.yaml` changes)
+
+### 4. Apply the Deployment
+
+```zsh
+make apply
+```
+
+This:
+- Creates/updates MCP server configs in Swarm
+- Rolls the agentgateway service
+- Reloads `agentgateway.yaml` with new MCP targets
+
+### 5. Verify
+
+```zsh
+make status
+make logs
+```
+
+Expected output: service stabilizes in `Running`, no config errors in logs.
+
+**Test MCP availability:**
+```zsh
+curl -sk https://scarlet:9443/v1/models -H "Authorization: Bearer $(op read 'op://private/agent-gateway-api-key/password')" | jq .
+```
 
 ## Troubleshooting
 

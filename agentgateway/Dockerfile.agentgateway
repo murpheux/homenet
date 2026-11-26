@@ -1,0 +1,30 @@
+# Custom agentgateway v1.7.0 image with AWS Docs MCP support
+# Base: minimal Chainguard image (cr.agentgateway.dev/agentgateway:v1.7.0)
+# Adds: Python 3 + uv tool for stdio-based MCPs (AWS Docs, etc.)
+
+FROM cr.agentgateway.dev/agentgateway:v1.7.0 AS base
+
+# Install Python 3 and essential build tools for uv/uvx
+# Using apk (Alpine Linux package manager from the Chainguard base)
+RUN apk add --no-cache \
+    python3 \
+    python3-dev \
+    py3-pip \
+    curl \
+    && ln -s /usr/bin/python3 /usr/bin/python
+
+# Install uv tool (Python package manager and runner)
+# uv is a fast, Rust-based package installer and Python runner
+# See: https://docs.astral.sh/uv/
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# Ensure uv is in PATH (installation puts it in ~/.cargo/bin)
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+# Verify installations
+RUN python3 --version && \
+    uv --version
+
+# Keep the original entrypoint and working directory from base image
+# agentgateway will start normally; uvx is now available for stdio MCPs
+ENTRYPOINT ["/app/agentgateway"]

@@ -1,0 +1,16 @@
+{
+  "name": "@agentgateway/mcp-agent-instructions",
+  "version": "1.0.0",
+  "description": "MCP server exposing agent instructions from ~/.dotfiles/config/agents/.agents/",
+  "main": "index.js",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0"
+  },
+  "scripts": {
+    "start": "node index.js"
+  }
+}
