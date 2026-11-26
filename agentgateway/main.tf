@@ -79,6 +79,13 @@ variable "lm_studio_api_key" {
 }
 
 # MCP credentials
+variable "session_key" {
+  description = "64-hex-character AES-256-GCM key for agentgateway MCP session IDs (openssl rand -hex 32)."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
 variable "github_pat" {
   description = "GitHub Personal Access Token for GitHub MCP (remote HTTP service)"
   type        = string
@@ -204,18 +211,24 @@ resource "docker_service" "agentgateway" {
       args = ["-f", "/config/agentgateway.yaml"]
 
       # Upstream provider credentials, expanded by agentgateway.yaml.
-      env = {
-        "TZ"                        = "America/Edmonton"
-        "ANTHROPIC_API_KEY"         = var.anthropic_api_key
-        "DEEPSEEK_API_KEY"          = var.deepseek_api_key
-        "OPENAI_API_KEY"            = var.openai_api_key
-        "OPENROUTER_API_KEY"        = var.openrouter_api_key
-        "GEMINI_API_KEY"            = var.gemini_api_key
-        "CLAUDE_ENTERPRISE_API_KEY" = var.claude_enterprise_api_key
-        "LM_STUDIO_API_KEY"         = var.lm_studio_api_key
-        # MCP stdio server credentials
-        "GITHUB_PAT" = var.github_pat
-      }
+      env = merge(
+        {
+          "TZ"                        = "America/Edmonton"
+          "ANTHROPIC_API_KEY"         = var.anthropic_api_key
+          "DEEPSEEK_API_KEY"          = var.deepseek_api_key
+          "OPENAI_API_KEY"            = var.openai_api_key
+          "OPENROUTER_API_KEY"        = var.openrouter_api_key
+          "GEMINI_API_KEY"            = var.gemini_api_key
+          "CLAUDE_ENTERPRISE_API_KEY" = var.claude_enterprise_api_key
+          "LM_STUDIO_API_KEY"         = var.lm_studio_api_key
+          # GITHUB_PAT feeds mcp.targets.github.policies.backendAuth via $GITHUB_PAT expansion in agentgateway.yaml
+          "GITHUB_PAT" = var.github_pat
+        },
+        # Only set SESSION_KEY when a key is supplied: an empty or malformed
+        # value makes the gateway fail to start (Encoder::aes requires 64 hex
+        # chars). Unset keeps today's unencrypted-session warning.
+        var.session_key == "" ? {} : { "SESSION_KEY" = var.session_key },
+      )
 
       # Read-only config files (paths referenced by agentgateway.yaml and args).
       configs {
@@ -291,7 +304,7 @@ resource "docker_service" "agentgateway" {
     restart_policy {
       condition = "any"
       delay     = "10s"
-      window    = "60s"
+      window    = "1m"
     }
 
     # The upstream image's Chainguard glibc runtime requires the x86-64-v2
@@ -303,7 +316,7 @@ resource "docker_service" "agentgateway" {
     }
 
     networks_advanced {
-      name = docker_network.mcp_net.id
+      id = docker_network.mcp_net.id
     }
   }
 
@@ -311,6 +324,10 @@ resource "docker_service" "agentgateway" {
     replicated {
       replicas = 1
     }
+  }
+
+  lifecycle {
+    ignore_changes = [task_spec[0].placement[0].platforms]
   }
 
   endpoint_spec {
@@ -345,7 +362,8 @@ resource "docker_service" "agentgateway" {
 
 # 3a. GitHub MCP Service
 # Provides tools for GitHub operations (search repos, create issues, etc.)
-# Requires GITHUB_PAT environment variable for authentication.
+# Auth is injected by agentgateway as a Bearer header from var.github_pat via
+# backendAuth in agentgateway.yaml; this service itself needs no token.
 #
 # Note: No ports are published. MCP is accessed internally via the mcp-net overlay.
 # agentgateway connects to mcp-github:8082 (service DNS), path /mcp.
@@ -354,11 +372,11 @@ resource "docker_service" "mcp_github" {
 
   task_spec {
     networks_advanced {
-      name = docker_network.mcp_net.id
+      id = docker_network.mcp_net.id
     }
 
     container_spec {
-      image = "murpheux/github-mcp-server:latest"
+      image = "murpheux/github-mcp-server:latest@sha256:7e0268c1fb3aee90d7c5aa1d84b38da1b3df35bb9e9ac19f433b3736ec01c853"
 
       # GitHub MCP runs as stdio by default; we need HTTP/Streamable mode
       # Command: github-mcp-server http
@@ -366,15 +384,14 @@ resource "docker_service" "mcp_github" {
       args = ["http"]
 
       env = {
-        "TZ"         = "America/Edmonton"
-        "GITHUB_PAT" = var.github_pat
+        "TZ" = "America/Edmonton"
       }
     }
 
     restart_policy {
       condition = "any"
       delay     = "10s"
-      window    = "60s"
+      window    = "1m"
     }
 
     placement {
@@ -388,7 +405,9 @@ resource "docker_service" "mcp_github" {
     }
   }
 
-  depends_on = [docker_service.agentgateway]
+  lifecycle {
+    ignore_changes = [task_spec[0].placement[0].platforms]
+  }
 }
 
 # 3b. Terraform MCP Service
@@ -402,15 +421,17 @@ resource "docker_service" "mcp_terraform" {
 
   task_spec {
     networks_advanced {
-      name = docker_network.mcp_net.id
+      id = docker_network.mcp_net.id
     }
 
     container_spec {
-      image = "murpheux/terraform-mcp-server:latest"
+      image = "murpheux/terraform-mcp-server:latest@sha256:e93ef7f06c19ae50bece4fd0bce112123166176b99287eaabe754f6005ca88ca"
 
       # Terraform MCP supports 'streamable-http' transport
-      # Command: terraform-mcp-server streamable-http --transport-port 8080
-      args = ["streamable-http", "--transport-port", "8080"]
+      # Command: terraform-mcp-server streamable-http --transport-port 8080 --transport-host 0.0.0.0
+      # --transport-host 0.0.0.0 is required: the default is 127.0.0.1 (loopback),
+      # which is unreachable from other containers across mcp-net.
+      args = ["streamable-http", "--transport-port", "8080", "--transport-host", "0.0.0.0"]
 
       env = {
         "TZ"                    = "America/Edmonton"
@@ -421,7 +442,7 @@ resource "docker_service" "mcp_terraform" {
     restart_policy {
       condition = "any"
       delay     = "10s"
-      window    = "60s"
+      window    = "1m"
     }
 
     placement {
@@ -435,7 +456,9 @@ resource "docker_service" "mcp_terraform" {
     }
   }
 
-  depends_on = [docker_service.agentgateway]
+  lifecycle {
+    ignore_changes = [task_spec[0].placement[0].platforms]
+  }
 }
 
 # 3c. Context7 MCP Service
@@ -449,7 +472,7 @@ resource "docker_service" "mcp_context7" {
   task_spec {
     container_spec {
       # Official context7-http image from GitHub Container Registry
-      image = "ghcr.io/lrstanley/context7-http:latest"
+      image = "ghcr.io/lrstanley/context7-http:latest@sha256:0ae6fa6982c3b626dd9fc4d263386e05ba66c5f6b0923e89c92cb9456e509614"
 
       # The image ships CMD ["/app/context7-http"] and no entrypoint. Swarm `args`
       # replace CMD, so the binary must be named explicitly or runc tries to exec
@@ -463,13 +486,13 @@ resource "docker_service" "mcp_context7" {
     }
 
     networks_advanced {
-      name = docker_network.mcp_net.id
+      id = docker_network.mcp_net.id
     }
 
     restart_policy {
       condition = "any"
       delay     = "10s"
-      window    = "60s"
+      window    = "1m"
     }
 
     placement {
@@ -483,5 +506,7 @@ resource "docker_service" "mcp_context7" {
     }
   }
 
-  depends_on = [docker_service.agentgateway]
+  lifecycle {
+    ignore_changes = [task_spec[0].placement[0].platforms]
+  }
 }

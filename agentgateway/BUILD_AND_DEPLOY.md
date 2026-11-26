@@ -234,6 +234,8 @@ curl -X POST https://scarlet:9443/v1/mcp/list-tools \
 # Expected response includes tools from all 5 MCPs
 ```
 
+Note: the same gateway key (`AGENTGATEWAY_API_KEY`, sent as `Authorization: Bearer $AGENTGATEWAY_API_KEY`) now gates both `/v1` and the multiplexed `/mcp` endpoint; requests without it get 401 on either.
+
 ### Option B: Check agentgateway logs for successful initialization
 
 ```bash

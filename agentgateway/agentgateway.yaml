@@ -7,6 +7,9 @@
 #   DEEPSEEK_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY
 #   CLAUDE_ENTERPRISE_API_KEY  - was a literal in the v1.5 config
 #   LM_STUDIO_API_KEY          - was a literal in the v1.5 config
+#   GITHUB_PAT                 - consumed by the `github` MCP target's policies.backendAuth
+#   SESSION_KEY                - optional (recommended): exactly 64 hex chars (openssl rand -hex 32);
+#                                empty or malformed makes config load fail, so leave it unset if unused
 #
 # Changes vs v1.5 config:
 #   - Gateway API keys stored as keyHash (sha256 of the existing key); clients keep using the same key.
@@ -19,7 +22,9 @@ config:
     url: sqlite:///state/agentgateway.db
   modelCatalog:
     - file: /config/base-costs.json
-  # config.session.key unset: v1.7 generates the MCP session-encryption key and persists it in the database.
+  # config.session.key unset: with no key, v1.7 tries to generate one and write it back to the
+  # config file, which is read-only under Swarm, so it warns and falls back to unencrypted MCP
+  # session IDs. The key is now supplied via the SESSION_KEY env var (set from var.session_key).
 
 gateways:
   default:
@@ -299,11 +304,40 @@ llm:
 mcp:
   gateways:
     - default
+  policies:
+    # Inbound auth for the multiplexed /mcp endpoint. Without it the endpoint is
+    # open to the LAN while holding a GitHub PAT (backendAuth) and a Terraform
+    # Cloud token.
+    # mode MUST stay `strict`: the schema default is `optional`, which accepts
+    # requests with no key at all, and `permissive` is looser still. Dropping
+    # this line fails open silently.
+    # Validated keys have their Authorization header removed before proxying, so
+    # the client key never reaches the MCP targets.
+    apiKey:
+      mode: strict
+      keys:
+        # opencode (see ~/.config/opencode/opencode.jsonc: MCP entry "gateway"
+        # sends Authorization: Bearer {env:AGENTGATEWAY_API_KEY}).
+        - keyHash: sha256:f8e630fe43e859f9170b5ebe8bf1f7f03dc6d73e7c0234157e8c5de90582d851
+          metadata:
+            name: opencode-gw-user
+            user: standard
+        - keyHash: sha256:3bde9ad6da173c8d3ccc0ecea6351b9799efb34c53d302b5d9fd6369a802f75f
+          metadata:
+            name: admin
+            user: admin
   targets:
     # Remote HTTP MCPs (run as separate Swarm services)
     - name: github
       mcp:
         host: http://mcp-github:8082/mcp
+      policies:
+        # github-mcp-server's HTTP transport authenticates per request from the
+        # Authorization header only and ignores GITHUB_PAT in HTTP mode. Without
+        # this the upstream 401s and the whole /mcp session fails at initialize.
+        # $GITHUB_PAT is expanded from the container env at config load.
+        backendAuth:
+          key: $GITHUB_PAT
 
     - name: terraform
       mcp:
@@ -315,8 +349,13 @@ mcp:
 
     # Microsoft Learn - Already hosted by Microsoft, no local service needed
     - name: mslearn
-      sse:
+      mcp:
         host: https://learn.microsoft.com/api/mcp
+      policies:
+        # Never forward the client's gateway API key to a third party.
+        requestHeaderModifier:
+          remove:
+            - authorization
 
     # AWS Docs - Requires uvx (Python + Rust toolchain) not in stock image
     # Skipped for now; can be added later with custom image if needed
