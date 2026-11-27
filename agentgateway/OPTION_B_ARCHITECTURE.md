@@ -1,6 +1,8 @@
 # Option B Implementation: Remote HTTP MCP Services
 
-**Status:** ✅ CONFIGURATION COMPLETE — Ready for Docker image preparation
+**Status:** historical design note. `README.md` and `BUILD_AND_DEPLOY.md` describe the deployed system; where they differ, they win.
+
+**Status:** ✅ CONFIGURATION COMPLETE — Images prebuilt and pinned (see `BUILD_AND_DEPLOY.md`)
 
 ---
 
@@ -13,7 +15,7 @@ This architecture:
 - ✅ Isolates MCP failures from the gateway
 - ✅ Scales MCPs independently
 - ✅ Uses Swarm's overlay network for service-to-service communication
-- ✅ Keeps all credentials in Swarm secrets (1Password)
+- ✅ Credentials are resolved from 1Password at apply time and passed as container env vars; only TLS material and the UI htpasswd are Swarm secrets
 
 ---
 
@@ -23,8 +25,8 @@ This architecture:
 
 | MCP | Protocol | Port | Image | Command | Credentials |
 |-----|----------|------|-------|---------|-------------|
-| **GitHub** | Streamable HTTP | 8082 | `cr.agentgateway.dev/github-mcp-server:latest` | `github-mcp-server http` | `GITHUB_PAT` |
-| **Terraform** | Streamable HTTP | 8080 | `cr.agentgateway.dev/terraform-mcp-server:latest` | `terraform-mcp-server streamable-http --transport-port 8080` | `TERRAFORM_CLOUD_TOKEN` |
+| **GitHub** | Streamable HTTP | 8082 | `murpheux/github-mcp-server` (digest-pinned in `main.tf`) | `github-mcp-server http` | `GITHUB_PAT` |
+| **Terraform** | Streamable HTTP | 8080 | `murpheux/terraform-mcp-server` (digest-pinned in `main.tf`) | `terraform-mcp-server streamable-http --transport-port 8080` | `TERRAFORM_CLOUD_TOKEN` |
 | **Context7** | Streamable HTTP | 8080 | `ghcr.io/lrstanley/context7-http:latest` | `/app/context7-http --bind-addr 0.0.0.0:8080` | None |
 
 ### Hosted MCPs (External, no local service)
@@ -115,7 +117,10 @@ Each service:
 ```bash
 export TF_VAR_github_pat                 = "op://private/github-pat/token"
 export TF_VAR_terraform_cloud_token      = "op://private/terraform-cloud-api-token/password"
+export TF_VAR_session_key               = "op://private/agentgateway-session-key/password"   # optional, 64 hex
 ```
+
+`/mcp` requires the gateway key (`Authorization: Bearer $AGENTGATEWAY_API_KEY`); no key → 401.
 
 **Apply with:**
 ```bash

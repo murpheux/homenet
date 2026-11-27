@@ -1,5 +1,7 @@
 # Deploy Option B: Remote HTTP MCPs (Simplified)
 
+**Status:** historical design note. `README.md` and `BUILD_AND_DEPLOY.md` describe the deployed system; where they differ, they win.
+
 **Stock agentgateway image, 4 MCPs only** (3 remote HTTP + 1 remote-hosted)
 
 ---
@@ -20,7 +22,9 @@
 
 ✅ **agentgateway.yaml** — 4 MCPs configured (AWS Docs commented out)
 ✅ **main.tf** — Stock image, 3 Swarm services
-✅ **op.env** — Credentials mapped to 1Password
+✅ **op.env** — Credentials mapped to 1Password (include `TF_VAR_session_key`, optional but recommended; see README)
+
+Note: `/mcp` requires the gateway key (`Authorization: Bearer $AGENTGATEWAY_API_KEY`); no key → 401.
 
 ---
 
@@ -158,8 +162,8 @@ The 3 HTTP MCPs still need Docker images. Options:
 Check Docker Hub or GitHub Container Registry:
 ```bash
 docker pull ghcr.io/github/github-mcp-server:latest
-docker tag ghcr.io/github/github-mcp-server:latest cr.agentgateway.dev/github-mcp-server:latest
-docker push cr.agentgateway.dev/github-mcp-server:latest
+docker tag ghcr.io/github/github-mcp-server:latest murpheux/github-mcp-server:latest
+docker push murpheux/github-mcp-server:latest
 ```
 
 ### Option B: Build from Source
@@ -170,24 +174,24 @@ Each MCP has a GitHub repo with Dockerfile or build instructions:
 ```bash
 git clone https://github.com/github/github-mcp-server
 cd github-mcp-server
-docker build -t cr.agentgateway.dev/github-mcp-server:latest .
-docker push cr.agentgateway.dev/github-mcp-server:latest
+docker build -t murpheux/github-mcp-server:latest .
+docker push murpheux/github-mcp-server:latest
 ```
 
 **Terraform MCP:**
 ```bash
 git clone https://github.com/hashicorp/terraform-mcp-server
 cd terraform-mcp-server
-docker build -t cr.agentgateway.dev/terraform-mcp-server:latest .
-docker push cr.agentgateway.dev/terraform-mcp-server:latest
+docker build -t murpheux/terraform-mcp-server:latest .
+docker push murpheux/terraform-mcp-server:latest
 ```
 
 **Context7 MCP:**
 ```bash
 git clone https://github.com/lrstanley/context7-http
 cd context7-http
-docker build -t cr.agentgateway.dev/context7-http:latest .
-docker push cr.agentgateway.dev/context7-http:latest
+docker build -t ghcr.io/lrstanley/context7-http:latest .
+docker push ghcr.io/lrstanley/context7-http:latest
 ```
 
 ---
@@ -206,7 +210,7 @@ Type `yes` when prompted. This removes all 3 MCP services and reverts agentgatew
 ## Next Steps
 
 1. **Build/acquire** the 3 MCP Docker images
-2. **Push** to `cr.agentgateway.dev/` registry (or your registry if different)
+2. **Push** to the repositories named in `main.tf` (images are digest-pinned there)
 3. **Follow deployment steps** (Plan → Apply → Verify)
 4. **Test** MCPs via agentgateway API
 

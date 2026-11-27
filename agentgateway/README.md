@@ -5,7 +5,7 @@ OpenAI-compatible LLM gateway and reverse proxy ([agentgateway](https://agentgat
 | Item | Value |
 |---|---|
 | Image | `cr.agentgateway.dev/agentgateway:v1.7.0` |
-| Endpoints | `https://scarlet:9443/v1` (LLM API), `https://scarlet:9443/ui` (dashboard), `http://scarlet:8082/` → 301 to HTTPS |
+| Endpoints | `https://scarlet:9443/v1` (LLM API), `https://scarlet:9443/mcp` (multiplexed MCP endpoint; both `/v1` and `/mcp` require the gateway key), `https://scarlet:9443/ui` (dashboard), `http://scarlet:8082/` → 301 to HTTPS |
 | Config | `agentgateway.yaml` and `base-costs.json` (this repo) → Swarm configs mounted read-only at `/config/` |
 | TLS cert/key, UI htpasswd | Swarm secrets, created by Terraform from git-ignored local files |
 | Provider API keys | Container env vars, resolved from 1Password at apply time |
@@ -23,7 +23,7 @@ OpenAI-compatible LLM gateway and reverse proxy ([agentgateway](https://agentgat
 | `op.env` | yes | `TF_VAR_*=op://…` 1Password references only (no values), the same format as the other stacks |
 | `tls/cert.pem`, `tls/key.pem` | no (`**/tls`) | Source for the TLS secrets |
 | `ui.htpasswd` | no (`**/*.htpasswd`) | Source for the UI basic-auth secret |
-| `docker/compose.yaml` | yes | Standalone quick-start reference; not used by the Swarm deploy |
+| `docker/compose.yaml` | yes | **Obsolete** (pre-9443, port 4000, no env); `main.tf` is authoritative. Not used by the Swarm deploy |
 
 A fresh clone can't `plan` until `tls/` and `ui.htpasswd` exist locally (both git-ignored).
 
@@ -51,6 +51,10 @@ The upstream image is a Chainguard `glibc-dynamic` build that requires the **x86
 | `TF_VAR_openrouter_api_key` | `OPENROUTER_API_KEY` | `openrouter` provider |
 | `TF_VAR_gemini_api_key` | `GEMINI_API_KEY` | `gemini` provider |
 | `TF_VAR_lm_studio_api_key` | `LM_STUDIO_API_KEY` | `llm-studio` provider (no default: `plan` fails if unresolved) |
+| `TF_VAR_github_pat` | `GITHUB_PAT` | `mcp.targets.github` `backendAuth` |
+| `TF_VAR_terraform_cloud_token` | `TERRAFORM_CLOUD_TOKEN` | `mcp-terraform` service |
+| `TF_VAR_session_key` | `SESSION_KEY` | MCP session-ID encryption (optional, exactly 64 hex chars) |
+| `TF_VAR_admin_gw_key`, `TF_VAR_openclaw_gw_key`, `TF_VAR_opencode_gw_key`, `TF_VAR_ai_asst_gw_key` | not passed to the container | Source of the `keyHash` values in `agentgateway.yaml` |
 
 The five older keys default to `""`: a missing one doesn't stop the service, but calls to that provider fail with an upstream auth error.
 
@@ -73,7 +77,7 @@ flowchart LR
 3. **`docker_service.agentgateway`** passes them as container environment variables (`env = { "ANTHROPIC_API_KEY" = var.anthropic_api_key, … }`). Swarm stores the service spec, so these values are visible to anyone who can run `docker service inspect softcraftgenia` on the cluster, and they're in Terraform Cloud state.
 4. **agentgateway** replaces `$ANTHROPIC_API_KEY` and the rest in `agentgateway.yaml` when it loads the file. The config file in the repo and the Swarm config hold only the `$VAR` names.
 
-The two halves must match: the 7 `TF_VAR_*` names in `op.env`, the 7 variables in `main.tf`, the 7 container env names, and the 7 `$VAR` references in `agentgateway.yaml`. A reference missing from `op.env` fails at `plan` for the two variables without a default (`claude_enterprise_api_key`, `lm_studio_api_key`). The other five default to `""`, and that provider fails when called.
+For the seven provider keys, the two halves must match: the 7 provider `TF_VAR_*` names in `op.env`, the 7 variables in `main.tf`, the 7 container env names, and the 7 `$VAR` references in `agentgateway.yaml`. The other entries in the table above follow the same path except the gateway client keys, which never reach the container. A reference missing from `op.env` fails at `plan` for the two variables without a default (`claude_enterprise_api_key`, `lm_studio_api_key`). The other five default to `""`, and that provider fails when called.
 
 The gateway's **own** client key isn't in this chain: `agentgateway.yaml` holds only its `keyHash`. TLS material and the UI password ship as Swarm secrets (below), not environment variables.
 
@@ -96,7 +100,39 @@ openssl rand -hex 32
 printf '%s' "$NEW_KEY" | shasum -a 256 | awk '{print "sha256:"$1}'
 ```
 
-If clients get `401` with a correct key, the build isn't accepting `keyHash`; fall back to `key: $AGENTGATEWAY_API_KEY` plus a matching env var in `main.tf`.
+`keyHash` is verified working in v1.7.0 on both `/v1` and `/mcp`. If a client gets `401`, the value it sends does not hash to the configured `keyHash`: a trailing newline from `op read`, the wrong 1Password field, the wrong item (e.g. `admin` vs `opencode-gw-user`), or a stale key after rotation. Compare the hash of the exact client-sent value against the `keyHash` in `agentgateway.yaml`:
+
+```zsh
+printf '%s' "$AGENTGATEWAY_API_KEY" | shasum -a 256 | awk '{print "sha256:"$1}'
+```
+
+There is no `key:` fallback; a plaintext key in the config is not an option in this repo.
+
+### MCP session key (`SESSION_KEY`)
+
+The gateway encrypts MCP session IDs (`Mcp-Session-Id`) with `SESSION_KEY`. It must be exactly 64 hex chars. Generate it straight into 1Password; the pipeline keeps the value out of argv and shell history:
+
+```zsh
+openssl rand -hex 32 \
+  | jq -Rc '{title:"agentgateway-session-key",category:"PASSWORD",vault:{name:"private"},fields:[{id:"password",type:"CONCEALED",purpose:"PASSWORD",value:.}]}' \
+  | op item create -
+```
+
+```zsh
+op read "op://private/agentgateway-session-key/password" | grep -Eqx '[0-9a-f]{64}' && echo "64 hex OK"
+```
+
+Add to `op.env`:
+
+```bash
+export TF_VAR_session_key = "op://private/agentgateway-session-key/password"
+```
+
+Then `make check-secrets && make plan`, and `make apply` (rolls `softcraftgenia`). Never echo or log the value.
+
+- **Unset:** the gateway warns `no session key configured; MCP session IDs are not encrypted` and continues. It can't persist a generated key because `/config/agentgateway.yaml` is a read-only Swarm config.
+- **Empty or malformed** (not exactly 64 hex chars): fatal config-load error at startup.
+- **Rotation:** generate a new value, update the 1Password item (`op item edit`), then `make apply`. Existing MCP sessions become invalid; clients reconnect.
 
 ### TLS certificate and UI password (Swarm secrets)
 
@@ -153,7 +189,7 @@ make apply
 | `make status` | Recent tasks with their full error text (`docker service ps --no-trunc`) |
 | `make logs` | Last 60 lines of agentgateway's log; startup and config errors appear here |
 | `make lint` | `terraform fmt` + `validate` |
-| `make destroy` | Removes the service, its Swarm configs and secrets, and the state volume (SQLite: budgets, MCP session key). Prompts for `yes` |
+| `make destroy` | Removes the service, its Swarm configs and secrets, and the state volume (SQLite: budgets and state). Prompts for `yes` |
 
 **Why not NFS any more:** the config used to be read from an NFS share mounted at `/config`. When that mount was slow or unreachable, Docker couldn't start the container: the task sat in `Starting` with no logs, the port refused connections, and `docker service update` paused. Swarm configs live in the Raft log, so they don't depend on `medusa`. The old volume definition `agentgateway_nfs_volume` is released from state (not deleted); remove it with `docker --context=murpheux-scarlet volume rm agentgateway_nfs_volume` once nothing uses it.
 
@@ -176,7 +212,7 @@ This is now the only entry in `routes`. The `llm`, `ui` and `mcp` blocks attach 
 
 ## State database
 
-`config.database` (budgets, audit log, MCP session key) is a SQLite file on the **node-local `/state` volume**, never a network mount. SQLite's WAL/shared-memory files rely on `mmap` + POSIX locks, which are unsafe over NFS (the mount uses `nolock`) and can wedge `nfsd`.
+`config.database` (budgets, audit log, MCP session state; the encryption key itself lives in `SESSION_KEY`, not the database) is a SQLite file on the **node-local `/state` volume**, never a network mount. SQLite's WAL/shared-memory files rely on `mmap` + POSIX locks, which are unsafe over NFS (the mount uses `nolock`) and can wedge `nfsd`.
 
 ## UI
 
@@ -277,56 +313,18 @@ The response `reject` rule blocks ordinary coding answers that mention `kill -9`
 
 ### MCP targets
 
-agentgateway v1.7.0 supports **stdio-based MCP servers** (subprocess communication via stdin/stdout). The `mcp.targets` section defines:
+The gateway multiplexes four remote MCP targets (`mcp.targets` in `agentgateway.yaml`) at `https://scarlet:9443/mcp`:
 
-| Name | Command | Notes |
+| Name | URL | Notes |
 |---|---|---|
-| `github` | `npx @modelcontextprotocol/server-github` | Requires `GITHUB_PAT` env var and npm (may need custom image) |
-| `awsdocs` | `uvx awslabs.aws-documentation-mcp-server@latest` | AWS documentation search (requires `uv` - may need custom image) |
-| `terraform` | `docker run hashicorp/terraform-mcp-server` | Terraform registry access (requires Docker socket) |
-| `agent-instructions` | `node /config/mcp-servers/agent-instructions/index.js` | Custom MCP: loads agent instructions from `~/.dotfiles/config/agents/.agents/` (graceful fallback if paths missing) |
-| `onepassword` | `op mcp server` | 1Password CLI integration (pre-installed in container) |
+| `github` | `http://mcp-github:8082/mcp` | `backendAuth.key: $GITHUB_PAT` (`TF_VAR_github_pat`) |
+| `terraform` | `http://mcp-terraform:8080/mcp` | Uses `TERRAFORM_CLOUD_TOKEN` (`TF_VAR_terraform_cloud_token`) |
+| `context7` | `http://mcp-context7:8080/mcp` | |
+| `mslearn` | `https://learn.microsoft.com/api/mcp` | External; the `authorization` header is stripped |
 
-#### MCP Credentials
+The internal targets run as separate Swarm services on the `mcp-net` overlay and are reached by per-service `host:` URLs. The gateway exposes them under one endpoint with namespaced tool names `<target>_<tool>`. `/mcp` requires the gateway key (`Authorization: Bearer $AGENTGATEWAY_API_KEY`); without it the response is `401`.
 
-GitHub MCP requires a Personal Access Token from 1Password:
-
-| Secret | 1Password Location | Environment Variable |
-|---|---|---|
-| GitHub PAT | `private/agentgateway/github-pat` | `GITHUB_PAT` |
-
-Add to `op.env`:
-```bash
-export TF_VAR_github_pat = "op://private/agentgateway/github-pat"
-```
-
-#### Agent Instructions MCP
-
-The `agent-instructions` MCP is a custom stdio server that:
-- Reads `.md` files from `~/.dotfiles/config/agents/.agents/` (if mounted)
-- Exposes them as MCP resources and tools
-- Gracefully returns empty results if directories don't exist
-- Provides tools: `list_agents`, `get_agent_instructions`
-
-**Note:** In the standard Swarm deployment, this MCP works best when host directories are mounted. Currently it gracefully degrades if paths are missing.
-
-#### Custom MCP: Agent Instructions
-
-The `agent-instructions` MCP server reads agent instruction files from `~/.dotfiles/config/agents/.agents/` and exposes them as:
-
-- **Resources:** Each `.md` file is a resource (`agent/<name>`)
-- **Tools:** 
-  - `list_agents`: List all available agents
-  - `get_agent_instructions`: Fetch a specific agent's instructions
-
-**Setup:**
-```zsh
-cd agentgateway && make plan && make apply
-```
-
-The MCP server code is mounted at `/config/mcp-servers/agent-instructions/` inside the container and runs as stdio.
-
-**Usage:** Clients can call `list_agents` to discover available agents, then `get_agent_instructions` to fetch their instructions for context injection.
+stdio targets are supported but unused; the `awsdocs` target is commented out in `agentgateway.yaml`.
 
 ## Using with OpenCode
 
@@ -415,7 +413,7 @@ cd ~/AI_Workspace/Projects/HomeNet/agentgateway && make check-secrets && make pl
 
 Review the plan output for:
 - New/updated `docker_config` entries for MCP server files
-- New environment variables (`GITHUB_PAT`, `CONTEXT7_API_KEY`)
+- New environment variables (`GITHUB_PAT` and, when configured, `SESSION_KEY`)
 - Service restart (expected when `agentgateway.yaml` changes)
 
 ### 4. Apply the Deployment

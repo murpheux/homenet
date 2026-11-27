@@ -1,3 +1,5 @@
+# NOT used by the deployed stack (it runs the stock v1.7.0 image).
+# Kept only for the commented-out `awsdocs` stdio target.
 # Custom agentgateway v1.7.0 image with AWS Docs MCP support
 # Base: minimal Chainguard image (cr.agentgateway.dev/agentgateway:v1.7.0)
 # Adds: Python 3 + uv tool for stdio-based MCPs (AWS Docs, etc.)

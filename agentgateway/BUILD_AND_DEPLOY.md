@@ -1,71 +1,28 @@
-# Build & Deploy Guide: Option B MCPs
+# Build & Deploy Guide
 
-Complete step-by-step guide to build, deploy, and test all MCPs (5 total: 3 remote HTTP + 1 stdio + 1 hosted).
+Step-by-step guide to deploy and verify the agentgateway stack and its four MCP targets (3 remote HTTP services + 1 hosted).
 
 ---
 
 ## Overview
 
-| MCP | Type | Deployment | Status |
-|-----|------|-----------|--------|
-| GitHub | Remote HTTP | Separate Swarm service | 📋 TODO |
-| Terraform | Remote HTTP | Separate Swarm service | 📋 TODO |
-| Context7 | Remote HTTP | Separate Swarm service | 📋 TODO |
-| AWS Docs | stdio | In agentgateway container | ✅ Included (custom image) |
-| Microsoft Learn | Remote-hosted | External API | ✅ No deployment needed |
+| MCP | Type | Deployment | Image / endpoint | Status |
+|-----|------|-----------|------------------|--------|
+| GitHub (`github`) | Remote HTTP | Swarm service `mcp-github` | `murpheux/github-mcp-server` | ✅ |
+| Terraform (`terraform`) | Remote HTTP | Swarm service `mcp-terraform` | `murpheux/terraform-mcp-server` | ✅ |
+| Context7 (`context7`) | Remote HTTP | Swarm service `mcp-context7` | `ghcr.io/lrstanley/context7-http` | ✅ |
+| Microsoft Learn (`mslearn`) | Remote-hosted | External API | `https://learn.microsoft.com/api/mcp` | ✅ No deployment needed |
 
 ---
 
-## Phase 1: Build Custom agentgateway Image
+## Phase 1: Images
 
-The stock agentgateway image (`cr.agentgateway.dev/agentgateway:v1.7.0`) is minimal and lacks:
-- Python 3
-- uv (Python package runner)
+Nothing is built for this deployment; every image is prebuilt and pinned.
 
-We need these for the **AWS Docs MCP** (`uvx awslabs.aws-documentation-mcp-server`).
+- **Gateway** (`softcraftgenia`): the stock image `cr.agentgateway.dev/agentgateway:v1.7.0`, pinned by tag.
+- **MCP services**: `murpheux/github-mcp-server`, `murpheux/terraform-mcp-server` and `ghcr.io/lrstanley/context7-http` are pinned by digest in `main.tf` (`repo:latest@sha256:…`), so a moved tag cannot silently redeploy a service.
 
-### Step 1a: Build locally
-
-```bash
-cd ~/AI_Workspace/Projects/HomeNet/agentgateway
-
-# Build the custom image with Python + uvx
-docker build \
-  --file Dockerfile.agentgateway \
-  --tag cr.agentgateway.dev/agentgateway:v1.7.0-custom \
-  .
-```
-
-**What happens:**
-- Pulls `cr.agentgateway.dev/agentgateway:v1.7.0`
-- Installs `python3`, `py3-pip`, `curl`
-- Installs `uv` tool from https://astral.sh/uv/
-- Verifies both are available
-- Keeps original agentgateway as entrypoint
-
-**Expected output:**
-```
- => exporting to image
- => => exporting layers
- => => writing image sha256:abc123...
- => => naming to cr.agentgateway.dev/agentgateway:v1.7.0-custom
-
-✅ Build successful
-agentgateway v1.7.0
-uv 0.4.14
-```
-
-### Step 1b: Push to registry
-
-```bash
-docker push cr.agentgateway.dev/agentgateway:v1.7.0-custom
-```
-
-Or use the automated script:
-
-```bash
-bash scripts/build-custom-agentgateway.sh cr.agentgateway.dev v1.7.0-custom
-```
+`Dockerfile.agentgateway` (which installs `python3`/`uv`) is **not used** by this deployment. It exists only in case the commented-out `awsdocs` stdio target is ever revived; that target is not deployed and not planned.
 
 ---
 
@@ -82,6 +39,7 @@ op vault list --vault private | grep -i agent-gateway
 # - claude-agentgw-wp-api-key (Anthropic key)
 # - github-pat (GitHub token)
 # - terraform-cloud-api-token (Terraform Cloud token)
+# - agentgateway-session-key (64 hex chars, `openssl rand -hex 32`)
 ```
 
 If any are missing, create them:
@@ -111,11 +69,13 @@ Check that all credentials are mapped in `op.env`:
 cat agentgateway/op.env | grep "^export TF_VAR"
 ```
 
-Expected:
+Expected (a subset; `op.env` also holds the other provider keys and gateway keys):
 ```
 export TF_VAR_anthropic_api_key              = "op://private/claude-agentgw-wp-api-key/password"
 export TF_VAR_github_pat                     = "op://private/github-pat/token"
 export TF_VAR_terraform_cloud_token          = "op://private/terraform-cloud-api-token/password"
+# Optional but recommended: MCP session-ID encryption (64 hex chars)
+export TF_VAR_session_key                    = "op://private/agentgateway-session-key/password"
 ```
 
 ### Step 3b: Plan deployment
@@ -127,7 +87,7 @@ op run --env-file=op.env -- terraform plan
 ```
 
 Review the output:
-- ✅ 1 docker_service (agentgateway) updated (image → v1.7.0-custom)
+- ✅ 1 docker_service (agentgateway) updated (only if image or config changed)
 - ✅ 3 docker_service created (mcp-github, mcp-terraform, mcp-context7)
 - ⚠️ Check for any unexpected changes
 
@@ -162,10 +122,10 @@ docker --context=murpheux-scarlet service ls
 Expected output:
 ```
 ID            NAME              MODE        REPLICAS  IMAGE
-abc123        softcraftgenia    replicated  1/1       cr.agentgateway.dev/agentgateway:v1.7.0-custom
-def456        mcp-github        replicated  1/1       cr.agentgateway.dev/github-mcp-server:latest
-ghi789        mcp-terraform     replicated  1/1       cr.agentgateway.dev/terraform-mcp-server:latest
-jkl012        mcp-context7      replicated  1/1       cr.agentgateway.dev/context7-http:latest
+abc123        softcraftgenia    replicated  1/1       cr.agentgateway.dev/agentgateway:v1.7.0
+def456        mcp-github        replicated  1/1       murpheux/github-mcp-server:latest@sha256:…
+ghi789        mcp-terraform     replicated  1/1       murpheux/terraform-mcp-server:latest@sha256:…
+jkl012        mcp-context7      replicated  1/1       ghcr.io/lrstanley/context7-http:latest@sha256:…
 ```
 
 ### Step 4b: Check no crash loops
@@ -212,43 +172,57 @@ docker --context=murpheux-scarlet exec $TASK curl -v http://mcp-github:8082/mcp
 docker --context=murpheux-scarlet exec $TASK curl -v http://mcp-terraform:8080/mcp
 docker --context=murpheux-scarlet exec $TASK curl -v http://mcp-context7:8080/mcp
 
-# Test AWS Docs MCP (stdio, should be available in agentgateway process)
-docker --context=murpheux-scarlet exec $TASK uvx --version
+```
+
+### Step 4e: Verify the multiplexed `/mcp` endpoint
+
+Without a key, expect `401`:
+
+```zsh
+curl -sk -o /dev/null -w '%{http_code}\n' -X POST https://scarlet:9443/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}'
+```
+
+With the gateway key, expect `200` and an `Mcp-Session-Id` response header:
+
+```zsh
+curl -sk -D - -o /dev/null -X POST https://scarlet:9443/mcp \
+  -H "Authorization: Bearer $AGENTGATEWAY_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' \
+  | grep -iE '^HTTP|^mcp-session-id'
 ```
 
 ---
 
 ## Phase 5: Test MCP Functionality
 
-Once services are running, test actual MCP availability:
+MCP is stateful: send `initialize` first, capture `Mcp-Session-Id`, then send it on every later request.
 
-### Option A: Via agentgateway API
+```zsh
+H=(-H "Authorization: Bearer $AGENTGATEWAY_API_KEY" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
+
+# 1. initialize, capture the session id
+SID=$(curl -sk -D - -o /dev/null -X POST https://scarlet:9443/mcp "${H[@]}" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' \
+  | awk 'tolower($1)=="mcp-session-id:"{print $2}' | tr -d '\r')
+
+# 2. tools/list with both Authorization and Mcp-Session-Id
+curl -sk -X POST https://scarlet:9443/mcp "${H[@]}" -H "Mcp-Session-Id: $SID" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+```
+
+Tool names are namespaced `<target>_<tool>` (for example `github_…`, `terraform_…`, `context7_…`, `mslearn_…`). The number of tools is not fixed and changes with upstream releases. The response may arrive as an SSE `data:` line.
+
+The same gateway key gates both `/v1` and `/mcp`; requests without it get 401 on either.
+
+Optionally scan the gateway logs for per-target errors:
 
 ```bash
-# Test that MCPs are listed and available
-curl -X POST https://scarlet:9443/v1/mcp/list-tools \
-  -H "Authorization: Bearer <your-api-key>" \
-  -H "Content-Type: application/json" \
-  -d '{}'
-
-# Expected response includes tools from all 5 MCPs
-```
-
-Note: the same gateway key (`AGENTGATEWAY_API_KEY`, sent as `Authorization: Bearer $AGENTGATEWAY_API_KEY`) now gates both `/v1` and the multiplexed `/mcp` endpoint; requests without it get 401 on either.
-
-### Option B: Check agentgateway logs for successful initialization
-
-```bash
-docker --context=murpheux-scarlet service logs softcraftgenia | grep -i "mcp.*initialized\|success\|ready"
-```
-
-Expected messages (one per MCP):
-```
-mcp: github initialized successfully
-mcp: terraform initialized successfully
-mcp: context7 initialized successfully
-mcp: mslearn initialized successfully
-mcp: awsdocs initialized successfully
+docker --context=murpheux-scarlet service logs softcraftgenia --tail 200 | grep -i "mcp\|error\|warn"
 ```
 
 ---
@@ -265,7 +239,7 @@ mcp: awsdocs initialized successfully
 docker --context=murpheux-scarlet service logs mcp-github --tail 50
 
 # Common causes:
-# - Image not found: Push the image first (Phase 1b)
+# - Image not pullable: check the digest pinned in main.tf still exists in the registry
 # - Not on the mcp-net overlay: the services publish no ports and rely on it for DNS
 # - Image pull timeout: Wait 1 minute and check again
 ```
@@ -308,61 +282,19 @@ docker --context=murpheux-scarlet service logs mcp-github --tail 100
 docker --context=murpheux-scarlet service inspect mcp-github | jq '.Spec.TaskTemplate.ContainerSpec.Env'
 ```
 
-### Custom agentgateway image won't build
+### Historical: custom image / `uvx` errors
 
-**Symptom:** Docker build error "Failed to pull image", "command not found"
-
-**Solution:**
-```bash
-# Verify base image is accessible
-docker pull cr.agentgateway.dev/agentgateway:v1.7.0
-
-# Check Docker daemon can reach Alpine repositories
-docker run --rm alpine apk update
-
-# Rebuild with verbose output
-docker build \
-  --file Dockerfile.agentgateway \
-  --tag cr.agentgateway.dev/agentgateway:v1.7.0-custom \
-  --progress=plain \
-  . 2>&1 | tail -100
-```
-
-### uvx not found in agentgateway
-
-**Symptom:** agentgateway logs: "uvx: command not found"
-
-**Solution:**
-```bash
-# 1. Verify custom image was deployed
-docker --context=murpheux-scarlet service inspect softcraftgenia | jq '.Spec.TaskTemplate.ContainerSpec.Image'
-# Should output: cr.agentgateway.dev/agentgateway:v1.7.0-custom
-
-# 2. Verify uvx is in the image
-docker run --rm cr.agentgateway.dev/agentgateway:v1.7.0-custom which uvx
-
-# 3. If missing, rebuild and re-push the custom image
-bash scripts/build-custom-agentgateway.sh
-docker push cr.agentgateway.dev/agentgateway:v1.7.0-custom
-
-# 4. Force service to pull new image
-docker --context=murpheux-scarlet service update --force-update softcraftgenia
-```
+Only relevant if the `awsdocs` stdio target is revived using `Dockerfile.agentgateway`. The deployed stock image has no `uvx`, and no active target needs it.
 
 ---
 
 ## Rollback (if needed)
 
-If anything breaks, revert to the stock image:
+Revert the change in `main.tf` / `agentgateway.yaml` (for example restore the previous digest via git), then:
 
 ```bash
-# Edit main.tf: change image back to v1.7.0
-sed -i 's|v1.7.0-custom|v1.7.0|g' main.tf
-
-# Revert deployment
+op run --env-file=op.env -- terraform plan
 op run --env-file=op.env -- terraform apply
-
-# This will remove all MCP services and revert agentgateway to stock image
 ```
 
 ---
@@ -371,19 +303,17 @@ op run --env-file=op.env -- terraform apply
 
 After completing all phases:
 
-✅ Custom agentgateway image with Python + uvx built and pushed  
-✅ All 5 MCPs configured in agentgateway.yaml  
-✅ 3 HTTP MCP services running on Swarm  
-✅ AWS Docs MCP available as stdio subprocess  
+✅ Gateway on the stock `v1.7.0` image  
+✅ Four MCP targets configured in agentgateway.yaml: `github`, `terraform`, `context7`, `mslearn`  
+✅ 3 HTTP MCP services running on Swarm (`mcp-net`)  
 ✅ Microsoft Learn MCP accessible as remote endpoint  
-
-**Next:** Test MCP functionality with real queries and monitor logs for any issues.
+✅ `/mcp` returns 401 without the gateway key and a namespaced tool list with it  
 
 ---
 
 **Reference Files:**
-- `Dockerfile.agentgateway` — Custom image definition
+- `Dockerfile.agentgateway` — not used; only for the commented-out `awsdocs` stdio target
 - `agentgateway.yaml` — MCP configuration
 - `main.tf` — Terraform service definitions
 - `op.env` — 1Password credential mappings
-- `OPTION_B_ARCHITECTURE.md` — Detailed architecture documentation
+- `OPTION_B_ARCHITECTURE.md` — Original design note (historical)

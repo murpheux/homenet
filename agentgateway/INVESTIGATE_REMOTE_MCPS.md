@@ -1,5 +1,7 @@
 # Investigation: Remote MCP Services (Option B)
 
+**Status:** historical investigation log. `README.md` and `BUILD_AND_DEPLOY.md` describe the deployed system; where they differ, they win.
+
 ## Goal
 Run MCPs as separate Docker Swarm services that agentgateway connects to via HTTP/TCP instead of stdio.
 

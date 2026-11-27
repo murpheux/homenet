@@ -1,3 +1,5 @@
+# OBSOLETE: pre-9443 quick-start (port 4000, no env). Do not use.
+# main.tf is authoritative for the deployed stack.
 services:
   agentgateway:
     container_name: agentgateway

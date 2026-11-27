@@ -2,7 +2,8 @@ OP_RUN  := op run --env-file=op.env --
 TF      := terraform
 VARS    := TF_VAR_anthropic_api_key TF_VAR_claude_enterprise_api_key TF_VAR_deepseek_api_key \
            TF_VAR_openai_api_key TF_VAR_openrouter_api_key TF_VAR_gemini_api_key \
-           TF_VAR_lm_studio_api_key
+           TF_VAR_lm_studio_api_key \
+           TF_VAR_session_key  # session_key: 64 is the only valid length
 DOCKER  := docker --context=murpheux-scarlet
 SERVICE := softcraftgenia
 
