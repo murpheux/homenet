@@ -24,9 +24,11 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55
 
 # Python MCPs baked at build time at pinned versions; nothing is fetched from PyPI at
 # runtime (UV_OFFLINE=1 below). The console scripts are listed so the names the
-# orchestrator launches are verified, not guessed.
+# orchestrator launches are verified, not guessed. Versions come from `uv tool install` below.
 ENV UV_TOOL_BIN_DIR=/usr/local/bin
 #
+# Python `mcp` SDK is pinned EXACTLY to 1.30.0 (what the 1.2.6 image shipped). This bound exists
+# because mcp v2 drops `initialize`, which breaks the gateway's federation intersection.
 # Python `mcp` SDK is held below v2: v2 dropped the `initialize` handshake, so these servers
 # speak ONLY the stateless 2026-07-28 revision and reject initialize with -32022. One such
 # target collapses agentgateway's federated /mcp protocol-version intersection to
@@ -34,7 +36,7 @@ ENV UV_TOOL_BIN_DIR=/usr/local/bin
 # workaround as the agentgateway docs' `--with mcp<2` for mcp-server-time.
 # Versions are the newest releases that still allow mcp 1.x (awslabs ...-server 1.2.0-1.2.7 and
 # mcp-server-docker 0.3.0 hard-require mcp>=2). Do NOT bump without re-checking `initialize`.
-RUN printf 'mcp<2\n' > /tmp/mcp-constraints.txt \
+RUN printf 'mcp==1.30.0\n' > /tmp/mcp-constraints.txt \
     && uv tool install --constraint /tmp/mcp-constraints.txt awslabs.aws-documentation-mcp-server==1.1.30 \
     && uv tool install --constraint /tmp/mcp-constraints.txt mcp-server-docker==0.2.1 \
     && rm /tmp/mcp-constraints.txt \
@@ -73,8 +75,9 @@ RUN mkdir -p /workspace
 #   gcp-mcp                                 1.0.2  (bin: gcp-mcp)
 #   @azure-devops/mcp                       2.11.1 (bin: mcp-server-azuredevops)
 #   onepassword-mcp-server                  0.5.4  (bin: onepassword-mcp-server)
-# orchestrator.js runs these binaries directly (no npx). The uvx MCPs are pinned in
-# orchestrator.js args (awslabs.aws-documentation-mcp-server@1.1.30, mcp-server-docker@0.2.1).
+# orchestrator.js runs these binaries directly (no npx). The Python MCPs are pinned by the
+# `uv tool install` block above (awslabs.aws-documentation-mcp-server==1.1.30,
+# mcp-server-docker==0.2.1, mcp==1.30.0).
 # azure-devops is inert while the azure MCP is disabled; kept so re-enabling needs no image change.
 
 # Set working directory and copy application files

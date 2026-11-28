@@ -193,6 +193,13 @@ const log = (msg) => console.log(`[orchestrator] ${msg}`);
  * state (+ reason) and can never escape to the top level and take the other MCPs down.
  */
 /**
+ * MCP protocol revisions the gateway's federation intersection can work with. 2026-07-28
+ * (stateless, no `initialize`) is deliberately absent: a child advertising it collapses the
+ * intersection and breaks every legacy client.
+ */
+export const LEGACY_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+
+/**
  * Real MCP handshake against a bridge: initialize (2025-06-18) then tools/list. Resolves to
  * { protocol, tools }; rejects with a descriptive Error on any failure (HTTP, JSON-RPC error,
  * malformed reply, timeout). Callers must catch.
@@ -242,6 +249,9 @@ export async function probeBridge(port, timeoutMs = 5000) {
     if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
       throw new Error(`handshake timed out after ${timeoutMs}ms`);
     }
+    if (err && (err.cause?.code === 'ECONNREFUSED' || err.code === 'ECONNREFUSED')) {
+      throw Object.assign(new Error(`connection refused on port ${port}`), { retryable: true });
+    }
     throw err;
   }
 }
@@ -264,9 +274,11 @@ export class MCPOrchestrator {
     this.maxFailures = opts.maxFailures ?? 6;
     this.stableMs = opts.stableMs ?? 60_000;
     this.probeFn = opts.probeFn || probeBridge;
-    this.probeTimeoutMs = opts.probeTimeoutMs ?? 8000;
-    this.probeRetries = opts.probeRetries ?? 4;
+    // One attempt with a generous timeout: slow-booting children (onepassword, gcp) just answer late.
+    this.probeTimeoutMs = opts.probeTimeoutMs ?? 30_000;
+    this.probeRetries = opts.probeRetries ?? 3; // connection-refused only
     this.probeRetryDelayMs = opts.probeRetryDelayMs ?? 3000;
+    this.reprobeMs = opts.reprobeMs ?? 60_000;
     this.mcps = new Map(); // id -> { process, bridge, config } (live ones only)
     this.state = new Map(); // id -> { state: 'up'|'skipped'|'failed', reason?, port, ... }
     this.respawns = new Map(); // id -> { attempts, restarts, failures[], streak, timer, gaveUp, upSince }
@@ -277,7 +289,7 @@ export class MCPOrchestrator {
   info(id) {
     let r = this.respawns.get(id);
     if (!r) {
-      r = { attempts: 0, restarts: 0, failures: [], streak: 0, timer: null, gaveUp: false, upSince: null };
+      r = { attempts: 0, restarts: 0, failures: [], streak: 0, timer: null, reprobeTimer: null, gaveUp: false, upSince: null };
       this.respawns.set(id, r);
     }
     return r;
@@ -339,6 +351,7 @@ export class MCPOrchestrator {
 
   async doStartMCP(config, isRespawn) {
     debug(`Starting ${config.name} (${config.id}) on port ${config.port}`);
+    this.clearReprobe(config.id);
 
     // Per-child env allowlist: nothing else from the container env reaches a child.
     const env = { ...baseEnv(), ...(config.env || {}) };
@@ -442,42 +455,92 @@ export class MCPOrchestrator {
     reachedUp = true;
     this.setState(config, 'up');
     debug(`${config.name} bridge online at http://localhost:${config.port}/mcp`);
-    await this.verifyHandshake(config);
+    await this.verifyHandshake(config, child);
     return true;
   }
 
+  clearReprobe(id) {
+    const r = this.respawns.get(id);
+    if (r && r.reprobeTimer) {
+      clearTimeout(r.reprobeTimer);
+      r.reprobeTimer = null;
+    }
+  }
+
   /**
-   * Protocol-validity probe. Never throws, never exits, never touches respawn state: on failure
-   * the (still running) child is marked `degraded` with the handshake error as reason.
+   * One probe round for a specific child incarnation. Returns null if the incarnation went
+   * stale (child exited/respawned, shutdown) at any point: callers must then write NOTHING.
+   * Otherwise { protocol, tools } on success or { error } on failure. Retries ONLY on
+   * connection-refused (retryable); never after a timeout, because the timed-out `initialize`
+   * is still in flight on the shared stdio session and a second one would be rejected.
    */
-  async verifyHandshake(config) {
+  async probeRound(config, child, retries) {
+    const live = () => !this.isShuttingDown && this.mcps.get(config.id)?.process === child;
     let lastErr;
-    // Slow-booting children (node/npm MCPs) may not answer the first probe: retry a few times.
-    for (let attempt = 1; attempt <= this.probeRetries; attempt++) {
+    for (let attempt = 1; attempt <= retries; attempt++) {
       try {
-        const { protocol, tools } = await this.probeFn(config.port, this.probeTimeoutMs);
-        if (this.state.get(config.id)?.state !== 'up') return; // died/changed meanwhile
-        this.setState(config, 'up', undefined, { protocol, tools });
-        debug(`${config.id}: handshake ok (protocol ${protocol}, ${tools} tools)`);
-        return;
+        const res = await this.probeFn(config.port, this.probeTimeoutMs);
+        if (!live()) return null;
+        return res;
       } catch (err) {
+        if (!live()) return null;
         lastErr = err;
-        if (this.isShuttingDown || this.state.get(config.id)?.state !== 'up') return;
-        if (attempt < this.probeRetries) await new Promise((r) => setTimeout(r, this.probeRetryDelayMs));
+        if (!(err && err.retryable) || attempt >= retries) break;
+        await new Promise((r) => setTimeout(r, this.probeRetryDelayMs));
+        if (!live()) return null;
       }
     }
+    return { error: lastErr };
+  }
+
+  /**
+   * Protocol-validity probe, keyed to the child incarnation `child`. Never throws, never exits,
+   * never touches respawn state: on failure the (still running) child is marked `degraded`
+   * with the reason, and a low-frequency re-probe is scheduled so it can recover.
+   */
+  async verifyHandshake(config, child, { retries = this.probeRetries, reprobe = false } = {}) {
     try {
-      if (this.isShuttingDown || this.state.get(config.id)?.state !== 'up') return;
-      const reason = `handshake failed: ${(lastErr && lastErr.message) || lastErr}`;
-      this.setState(config, 'degraded', reason);
-      log(`${config.id}: ${reason}`);
+      const live = (st) => !this.isShuttingDown && this.mcps.get(config.id)?.process === child && this.state.get(config.id)?.state === st;
+      const want = reprobe ? 'degraded' : 'up';
+      if (!live(want)) return;
+      const out = await this.probeRound(config, child, retries);
+      if (out === null || !live(want)) return;
+      let reason;
+      if (out.error) {
+        reason = `handshake failed: ${(out.error && out.error.message) || out.error}`;
+      } else if (!LEGACY_PROTOCOLS.includes(out.protocol)) {
+        reason = `unsupported protocol version ${out.protocol} (gateway federation needs one of ${LEGACY_PROTOCOLS.join(', ')})`;
+      }
+      if (!reason) {
+        this.clearReprobe(config.id);
+        this.setState(config, 'up', undefined, { protocol: out.protocol, tools: out.tools });
+        debug(`${config.id}: handshake ok (protocol ${out.protocol}, ${out.tools} tools)`);
+        if (reprobe) log(`${config.id}: re-probe ok, recovered to up`);
+        return;
+      }
+      this.setState(config, 'degraded', reason, out.protocol ? { protocol: out.protocol, tools: out.tools } : undefined);
+      if (!reprobe) log(`${config.id}: ${reason}`);
+      this.scheduleReprobe(config, child);
     } catch (e) {
       log(`${config.id}: handshake bookkeeping fault: ${e && e.message}`);
     }
   }
 
+  /** Single unref'd timer per child (never stacked); cancelled on respawn/death/shutdown. */
+  scheduleReprobe(config, child) {
+    if (this.isShuttingDown) return;
+    this.clearReprobe(config.id);
+    const r = this.info(config.id);
+    r.reprobeTimer = setTimeout(() => {
+      r.reprobeTimer = null;
+      this.verifyHandshake(config, child, { retries: 1, reprobe: true }).catch(() => {});
+    }, this.reprobeMs);
+    if (typeof r.reprobeTimer.unref === 'function') r.reprobeTimer.unref();
+  }
+
   /** A child that had reached `up` died: tear down its bridge, then schedule a respawn. */
   async handleChildDeath(config, child) {
+    this.clearReprobe(config.id);
     const entry = this.mcps.get(config.id);
     if (entry && entry.process === child) {
       this.mcps.delete(config.id);
@@ -531,7 +594,7 @@ export class MCPOrchestrator {
     r.attempts++;
     const ok = await this.startMCP(config, { isRespawn: true });
     if (ok) {
-      log(`${config.id}: respawned, back to up (restarts=${r.restarts})`);
+      log(`${config.id}: respawned, state ${this.state.get(config.id)?.state} (restarts=${r.restarts})`);
     } else if (!this.isShuttingDown && this.state.get(config.id)?.state === 'failed') {
       this.recordFailureAndSchedule(config);
     }
@@ -636,7 +699,11 @@ export class MCPOrchestrator {
     this.isShuttingDown = true;
 
     debug('Shutting down all MCPs...');
-    for (const r of this.respawns.values()) if (r.timer) clearTimeout(r.timer);
+    for (const r of this.respawns.values()) {
+      if (r.timer) clearTimeout(r.timer);
+      if (r.reprobeTimer) clearTimeout(r.reprobeTimer);
+      r.reprobeTimer = null;
+    }
     if (this.healthServer) this.healthServer.close();
 
     const entries = [...this.mcps.entries()];

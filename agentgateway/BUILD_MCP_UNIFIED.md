@@ -10,9 +10,9 @@ This guide walks through building the mcp-unified Docker image and deploying it 
 |------|-----|---------|
 | 8088 | filesystem | `npx @modelcontextprotocol/server-filesystem` |
 | 8089 | drawio | `npx @drawio/mcp` |
-| 8090 | awsdocs | `uvx awslabs.aws-documentation-mcp-server@latest` |
+| 8090 | awsdocs | `awslabs.aws-documentation-mcp-server==1.1.30` (baked via `uv tool install`, mcp==1.30.0) |
 | 8091 | onepassword | `onepassword-mcp-server@0.5.4` (readonly) |
-| 8092 | docker | `uvx mcp-server-docker@latest` |
+| 8092 | docker | `mcp-server-docker==0.2.1` (baked via `uv tool install`, mcp==1.30.0) |
 | 8093 | gcp | `npx -y gcp-mcp` |
 | 8094 | azure | `npx -y @azure-devops/mcp@latest` |
 

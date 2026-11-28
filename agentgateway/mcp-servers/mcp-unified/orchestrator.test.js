@@ -61,7 +61,10 @@ async function harness({ ids = ['a', 'b', 'c'], spawnPlan = {}, opts = {}, skip 
   const cleanup = async () => {
     process.exit = realExit;
     orch.isShuttingDown = true;
-    for (const r of orch.respawns.values()) if (r.timer) clearTimeout(r.timer);
+    for (const r of orch.respawns.values()) {
+      if (r.timer) clearTimeout(r.timer);
+      if (r.reprobeTimer) clearTimeout(r.reprobeTimer);
+    }
     for (const { bridge } of orch.mcps.values()) await bridge.stop().catch(() => {});
   };
   return { orch, configs, children, calls, exitCalls, cleanup };
@@ -315,14 +318,14 @@ test('a child that dies after a failed handshake is still respawned', async () =
   }
 });
 
-test('a slow-booting child that fails the first probe recovers to up on retry', async () => {
+test('a slow-booting child that is refused at first the first probe recovers to up on retry', async () => {
   let n = 0;
   const h = await harness({
     ids: ['a'],
     opts: {
       probeRetries: 3,
       probeFn: async () => {
-        if (++n < 3) throw new Error('not ready');
+        if (++n < 3) throw Object.assign(new Error('connection refused'), { retryable: true });
         return { protocol: '2025-06-18', tools: 2 };
       },
     },
@@ -332,6 +335,113 @@ test('a slow-booting child that fails the first probe recovers to up on retry', 
     assert.equal(stateOf(h.orch, 'a'), 'up');
     assert.equal(h.orch.state.get('a').tools, 2);
     assert.equal(n, 3);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a timed-out probe is NOT retried (would re-send initialize on the same stdio session)', async () => {
+  let n = 0;
+  const h = await harness({
+    ids: ['a'],
+    opts: { probeRetries: 4, probeFn: async () => { n++; throw new Error('handshake timed out after 30000ms'); } },
+  });
+  try {
+    await h.orch.startAll();
+    assert.equal(n, 1);
+    assert.equal(stateOf(h.orch, 'a'), 'degraded');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('stale probe from a killed incarnation never degrades the respawned child', async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let calls = 0;
+  const h = await harness({
+    ids: ['a'],
+    opts: {
+      probeFn: async () => {
+        // 1st incarnation's probe hangs, then fails; the respawn's probe succeeds immediately
+        if (++calls === 1) {
+          await gate;
+          throw new Error('stale failure');
+        }
+        return { protocol: '2025-06-18', tools: 4 };
+      },
+    },
+  });
+  try {
+    const started = h.orch.startAll();
+    assert.ok(await waitFor(() => calls === 1));
+    h.children.a[0].exitCode = 1;
+    h.children.a[0].emit('exit', 1, null);
+    assert.ok(await waitFor(() => h.calls.a >= 2 && stateOf(h.orch, 'a') === 'up' && h.orch.state.get('a').tools === 4));
+    release();
+    await started;
+    await sleep(50);
+    assert.equal(stateOf(h.orch, 'a'), 'up');
+    assert.equal(h.orch.state.get('a').tools, 4);
+    assert.deepEqual(h.exitCalls, []);
+  } finally {
+    release();
+    await h.cleanup();
+  }
+});
+
+test('a non-legacy protocolVersion is degraded with the version named and kept in state', async () => {
+  const h = await harness({
+    ids: ['a', 'b'],
+    opts: { probeFn: async (port) => ({ protocol: port === h.configs[0].port ? '2026-07-28' : '2025-03-26', tools: 1 }) },
+  });
+  try {
+    await h.orch.startAll();
+    assert.equal(stateOf(h.orch, 'a'), 'degraded');
+    assert.match(h.orch.state.get('a').reason, /2026-07-28/);
+    assert.equal(h.orch.state.get('a').protocol, '2026-07-28');
+    assert.equal(stateOf(h.orch, 'b'), 'up');
+    assert.equal(h.orch.snapshot().degraded, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a degraded child that becomes valid is recovered by the re-probe (single timer, no stacking)', async () => {
+  let n = 0;
+  const h = await harness({
+    ids: ['a'],
+    opts: {
+      reprobeMs: 30,
+      probeFn: async () => {
+        if (++n < 3) throw new Error('not yet');
+        return { protocol: '2025-06-18', tools: 9 };
+      },
+    },
+  });
+  try {
+    await h.orch.startAll();
+    assert.equal(stateOf(h.orch, 'a'), 'degraded');
+    assert.ok(await waitFor(() => stateOf(h.orch, 'a') === 'up', 2000));
+    assert.equal(h.orch.state.get('a').tools, 9);
+    assert.equal(h.orch.respawns.get('a').reprobeTimer, null);
+    const before = n;
+    await sleep(100);
+    assert.equal(n, before, 'no further probing once up');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('shutdown cancels a pending re-probe', async () => {
+  const h = await harness({ ids: ['a'], opts: { reprobeMs: 20, probeFn: async () => { throw new Error('x'); } } });
+  try {
+    await h.orch.startAll();
+    assert.ok(h.orch.respawns.get('a').reprobeTimer);
+    h.orch.healthServer = null;
+    const p = h.orch.shutdown();
+    assert.equal(h.orch.respawns.get('a').reprobeTimer, null);
+    await p;
   } finally {
     await h.cleanup();
   }

@@ -218,9 +218,9 @@ mcp:
 |-----|------|---------|-----------|--------|
 | **filesystem** | 8088 (8071 test) | `npx @modelcontextprotocol/server-filesystem /Users/murpheux/projects` | stdio → HTTP | ✅ Ready |
 | **drawio** | 8089 (8072 test) | `npx @drawio/mcp` | stdio → HTTP | ✅ Ready |
-| **awsdocs** | 8090 (8073 test) | `uvx awslabs.aws-documentation-mcp-server@latest` | stdio → HTTP | ✅ Ready |
+| **awsdocs** | 8090 (8073 test) | `awslabs.aws-documentation-mcp-server==1.1.30` (baked via `uv tool install`, mcp==1.30.0) | stdio → HTTP | ✅ Ready |
 | **onepassword** | 8091 (8074 test) | `onepassword-mcp-server@0.5.4` (readonly) | stdio → HTTP + `OP_SERVICE_ACCOUNT_TOKEN` | ✅ Ready |
-| **docker** | 8092 (8075 test) | `uvx mcp-server-docker@latest` | stdio → HTTP | ✅ Ready |
+| **docker** | 8092 (8075 test) | `mcp-server-docker==0.2.1` (baked via `uv tool install`, mcp==1.30.0) | stdio → HTTP | ✅ Ready |
 | **gcp** | 8093 (8076 test) | `npx -y gcp-mcp` | stdio → HTTP | ✅ Ready |
 | **azure** | 8094 (8077 test) | `npx -y @azure-devops/mcp@latest` | stdio → HTTP | disabled |
 
