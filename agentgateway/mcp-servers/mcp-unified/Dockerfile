@@ -1,6 +1,7 @@
 # Multi-MCP unified service (filesystem, drawio, awsdocs, onepassword, docker, gcp; azure disabled)
 # Runs 6 enabled MCPs as stdio subprocesses (spawned by orchestrator.js), exposed via HTTP bridges on ports 8088-8093; aggregate /health on 8080. The azure MCP is disabled in orchestrator.js
-FROM node:22-alpine AS base
+# Base pinned to digest (container holds the Docker socket): bump the tag and digest together.
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS base
 
 # Install system dependencies: Python 3.12, Rust/Cargo, curl, git, build tools
 RUN apk add --no-cache \

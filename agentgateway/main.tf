@@ -636,7 +636,7 @@ resource "docker_service" "mcp_unified" {
 
     container_spec {
       # Pinned to digest: tag-only images diff forever (Docker records the resolved digest in state). Bump both together.
-      image = "murpheux/mcp-unified:1.2.4@sha256:476f729c8fcdff96e646e9960e323ac0b6f46fa83933d84ca0ae0e9b66e08d43"
+      image = "murpheux/mcp-unified:1.2.5@sha256:ef69c6201d59b4412c54c422561885025a6413b3bdd0436217952b6e6221ccd6"
 
       healthcheck {
         test         = ["CMD", "curl", "-fsS", "http://localhost:8080/health"]

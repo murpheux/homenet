@@ -27,6 +27,7 @@ import path from 'path';
 import fs from 'fs';
 import express from 'express';
 import Debug from 'debug';
+import { fileURLToPath } from 'url';
 import { MCPBridge } from './mcp-bridge.js';
 
 const debug = Debug('mcp-unified:orchestrator');
@@ -184,17 +185,55 @@ function binOnPath(bin) {
     });
 }
 
-class MCPOrchestrator {
-  constructor() {
-    this.mcps = new Map(); // id -> { process, bridge, config }
-    this.bridges = [];
-    this.state = new Map(); // id -> { state: 'up'|'skipped'|'failed', reason?, port }
+const log = (msg) => console.log(`[orchestrator] ${msg}`);
+
+/**
+ * Fault isolation contract: every spawn, bridge start/stop, exit handler and respawn timer
+ * below runs inside its own try/catch, so a fault is recorded as that one MCP's `failed`
+ * state (+ reason) and can never escape to the top level and take the other MCPs down.
+ */
+export class MCPOrchestrator {
+  /**
+   * @param {object} [opts] injectable for tests: configs, spawnFn, bridgeFactory,
+   *   backoffBaseMs (1000), backoffMaxMs (60000), crashWindowMs (120000),
+   *   maxFailures (6), stableMs (60000)
+   */
+  constructor(opts = {}) {
+    this.configs = opts.configs || MCP_CONFIGS;
+    this.spawnFn = opts.spawnFn || spawnAndWait;
+    this.bridgeFactory = opts.bridgeFactory || ((child, port, id) => new MCPBridge(child, port, id));
+    this.backoffBaseMs = opts.backoffBaseMs ?? 1000;
+    this.backoffMaxMs = opts.backoffMaxMs ?? 60_000;
+    this.crashWindowMs = opts.crashWindowMs ?? 120_000;
+    // 8 failures can never fit in 2 minutes with 1,2,4,8,16,32,60s backoff (the 8th lands at
+    // ~123s), so the guard trips at 6 failures within the window.
+    this.maxFailures = opts.maxFailures ?? 6;
+    this.stableMs = opts.stableMs ?? 60_000;
+    this.mcps = new Map(); // id -> { process, bridge, config } (live ones only)
+    this.state = new Map(); // id -> { state: 'up'|'skipped'|'failed', reason?, port, ... }
+    this.respawns = new Map(); // id -> { attempts, restarts, failures[], streak, timer, gaveUp, upSince }
     this.isShuttingDown = false;
     this.healthServer = null;
   }
 
+  info(id) {
+    let r = this.respawns.get(id);
+    if (!r) {
+      r = { attempts: 0, restarts: 0, failures: [], streak: 0, timer: null, gaveUp: false, upSince: null };
+      this.respawns.set(id, r);
+    }
+    return r;
+  }
+
   setState(config, state, reason) {
-    this.state.set(config.id, { state, port: config.port, ...(reason ? { reason } : {}) });
+    const r = this.respawns.get(config.id);
+    this.state.set(config.id, {
+      state,
+      port: config.port,
+      ...(reason ? { reason } : {}),
+      ...(r && r.restarts > 0 ? { restarts: r.restarts } : {}),
+      ...(r && state === 'failed' && r.attempts > 0 ? { respawn_attempts: r.attempts } : {}),
+    });
   }
 
   /** Returns a skip reason string, or null if the MCP may start. */
@@ -226,32 +265,45 @@ class MCPOrchestrator {
   }
 
   /**
-   * Spawn a single MCP subprocess and bridge it to HTTP.
-   * The bridge is only created after the process has really spawned.
+   * Spawn one MCP subprocess and bridge it to HTTP. Never throws: any fault becomes this
+   * MCP's `failed` state. Returns true only if the MCP is genuinely `up`.
    */
-  async startMCP(config) {
+  async startMCP(config, { isRespawn = false } = {}) {
+    try {
+      return await this.doStartMCP(config, isRespawn);
+    } catch (err) {
+      this.setState(config, 'failed', `unexpected: ${err && err.message}`);
+      log(`${config.id}: unexpected fault: ${err && err.message}`);
+      return false;
+    }
+  }
+
+  async doStartMCP(config, isRespawn) {
     debug(`Starting ${config.name} (${config.id}) on port ${config.port}`);
 
     // Per-child env allowlist: nothing else from the container env reaches a child.
     const env = { ...baseEnv(), ...(config.env || {}) };
 
-    const skip = this.skipReason(config, env);
-    if (skip) {
-      this.setState(config, 'skipped', skip);
-      debug(`SKIPPED ${config.name}: ${skip}`);
-      return false;
+    // A deliberately skipped MCP stays skipped (and is never respawned).
+    if (!isRespawn) {
+      const skip = this.skipReason(config, env);
+      if (skip) {
+        this.setState(config, 'skipped', skip);
+        debug(`SKIPPED ${config.name}: ${skip}`);
+        return false;
+      }
     }
 
     let child;
     try {
       if (config.prepare) config.prepare();
-      child = await spawnAndWait(config.command, config.args, {
+      child = await this.spawnFn(config.command, config.args, {
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: false,
       });
     } catch (err) {
-      const reason = err.code === 'ENOENT' ? `command '${config.command}' not found` : err.message;
+      const reason = err && err.code === 'ENOENT' ? `command '${config.command}' not found` : String(err && err.message);
       this.setState(config, 'failed', reason);
       debug(`FAILED ${config.name}: ${reason}`);
       return false;
@@ -259,38 +311,151 @@ class MCPOrchestrator {
 
     debug(`${config.name} process spawned with PID ${child.pid}`);
 
+    let reachedUp = false;
+    let exited = false;
+    let intentionalKill = false;
+    const killChild = () => {
+      intentionalKill = true;
+      try {
+        child.kill('SIGTERM');
+      } catch (e) {
+        debug(`kill error: ${e.message}`);
+      }
+    };
+
+    // Error listeners on every stream/child: EPIPE and friends are handled, never thrown.
+    const swallow = (what) => (err) => debug(`[${config.id}/${what}] error: ${err && err.message}`);
+    for (const [name, s] of [
+      ['stdin', child.stdin],
+      ['stdout', child.stdout],
+      ['stderr', child.stderr],
+    ]) {
+      if (s && typeof s.on === 'function') s.on('error', swallow(name));
+    }
     // stdout carries JSON-RPC payloads (may hold secrets): log byte counts only.
     child.stdout.on('data', (d) => debug(`[${config.id}/stdout] ${d.length} bytes`));
     child.stderr.on('data', (d) => debug(`[${config.id}/stderr] ${d.toString().trim().substring(0, 200)}`));
     child.on('error', (err) => {
-      this.setState(config, 'failed', err.message);
+      try {
+        this.setState(config, 'failed', String(err && err.message));
+      } catch (e) {
+        debug(`child error handler: ${e.message}`);
+      }
     });
     child.on('exit', (code, signal) => {
-      debug(`${config.name} exited with code ${code} signal ${signal}`);
-      if (!this.isShuttingDown) {
+      try {
+        exited = true;
+        debug(`${config.name} exited with code ${code} signal ${signal}`);
+        if (this.isShuttingDown || intentionalKill) return;
+        const cur = this.mcps.get(config.id);
+        if (cur && cur.process !== child) return; // stale child
         this.setState(config, 'failed', `exited (code ${code}, signal ${signal})`);
+        if (reachedUp) {
+          this.handleChildDeath(config, child).catch((e) => log(`${config.id}: respawn scheduling fault: ${e && e.message}`));
+        }
+      } catch (e) {
+        log(`${config.id}: exit handler fault: ${e && e.message}`);
       }
     });
 
+    let bridge;
     try {
-      const bridge = new MCPBridge(child, config.port, config.id);
+      bridge = this.bridgeFactory(child, config.port, config.id);
       await bridge.start();
-      this.mcps.set(config.id, { process: child, bridge, config });
-      this.bridges.push(bridge);
-      // Child may already have exited while the bridge was starting; don't overwrite that.
-      if (this.state.get(config.id)?.state !== 'failed') this.setState(config, 'up');
-      debug(`${config.name} bridge online at http://localhost:${config.port}/mcp`);
-      return true;
     } catch (err) {
-      child.kill('SIGTERM');
-      this.setState(config, 'failed', `bridge: ${err.message}`);
+      killChild();
+      if (bridge) await bridge.stop().catch(() => {});
+      this.setState(config, 'failed', `bridge: ${err && err.message}`);
       return false;
+    }
+
+    if (exited) {
+      // Child died while the bridge was starting: don't report a false `up`.
+      await bridge.stop().catch(() => {});
+      if (this.state.get(config.id)?.state !== 'failed') this.setState(config, 'failed', 'exited during startup');
+      return false;
+    }
+
+    const info = this.info(config.id);
+    if (isRespawn) info.restarts++;
+    info.upSince = Date.now();
+    this.mcps.set(config.id, { process: child, bridge, config });
+    reachedUp = true;
+    this.setState(config, 'up');
+    debug(`${config.name} bridge online at http://localhost:${config.port}/mcp`);
+    return true;
+  }
+
+  /** A child that had reached `up` died: tear down its bridge, then schedule a respawn. */
+  async handleChildDeath(config, child) {
+    const entry = this.mcps.get(config.id);
+    if (entry && entry.process === child) {
+      this.mcps.delete(config.id);
+      try {
+        await entry.bridge.stop();
+      } catch (e) {
+        debug(`bridge stop error for ${config.id}: ${e && e.message}`);
+      }
+    }
+    this.recordFailureAndSchedule(config);
+  }
+
+  /** Count a failure; either give up (crash loop) or schedule the next respawn with backoff. */
+  recordFailureAndSchedule(config) {
+    if (this.isShuttingDown) return;
+    try {
+      const r = this.info(config.id);
+      const now = Date.now();
+      if (r.upSince && now - r.upSince >= this.stableMs) r.streak = 0;
+      r.upSince = null;
+      r.failures = r.failures.filter((t) => now - t < this.crashWindowMs);
+      r.failures.push(now);
+      const lastReason = this.state.get(config.id)?.reason || 'unknown';
+      if (r.failures.length >= this.maxFailures) {
+        r.gaveUp = true;
+        this.setState(
+          config,
+          'failed',
+          `crash-loop, giving up (${r.failures.length} failures in ${Math.round(this.crashWindowMs / 1000)}s; last: ${lastReason})`,
+        );
+        log(`${config.id}: crash-loop, giving up`);
+        return;
+      }
+      const delay = Math.min(this.backoffBaseMs * 2 ** r.streak, this.backoffMaxMs);
+      r.streak++;
+      const n = r.attempts + 1;
+      if (n <= 3 || n % 10 === 0) log(`${config.id}: respawn attempt ${n} in ${delay}ms (${lastReason})`);
+      r.timer = setTimeout(() => {
+        this.runRespawn(config).catch((e) => log(`${config.id}: respawn fault: ${e && e.message}`));
+      }, delay);
+      if (typeof r.timer.unref === 'function') r.timer.unref();
+    } catch (e) {
+      log(`${config.id}: could not schedule respawn: ${e && e.message}`);
     }
   }
 
+  async runRespawn(config) {
+    const r = this.info(config.id);
+    r.timer = null;
+    if (this.isShuttingDown || r.gaveUp) return;
+    r.attempts++;
+    const ok = await this.startMCP(config, { isRespawn: true });
+    if (ok) {
+      log(`${config.id}: respawned, back to up (restarts=${r.restarts})`);
+    } else if (!this.isShuttingDown && this.state.get(config.id)?.state === 'failed') {
+      this.recordFailureAndSchedule(config);
+    }
+  }
+
+  /** Start every MCP independently: one failure/rejection never aborts the others. */
   async startAll() {
-    debug(`Starting ${MCP_CONFIGS.length} MCPs...`);
-    await Promise.all(MCP_CONFIGS.map((config) => this.startMCP(config)));
+    debug(`Starting ${this.configs.length} MCPs...`);
+    const results = await Promise.allSettled(this.configs.map((config) => this.startMCP(config)));
+    results.forEach((res, i) => {
+      if (res.status === 'rejected') {
+        this.setState(this.configs[i], 'failed', `unexpected: ${res.reason && res.reason.message}`);
+      }
+    });
     this.printSummary();
   }
 
@@ -299,7 +464,7 @@ class MCPOrchestrator {
     const mcps = {};
     let up = 0;
     let failed = 0;
-    for (const config of MCP_CONFIGS) {
+    for (const config of this.configs) {
       const st = this.state.get(config.id) || { state: 'failed', reason: 'not started', port: config.port };
       mcps[config.id] = st;
       if (st.state === 'up') up++;
@@ -312,29 +477,39 @@ class MCPOrchestrator {
     const { mcps } = this.snapshot();
     const counts = { up: 0, skipped: 0, failed: 0 };
     console.log('\nMCP Unified summary:');
-    for (const config of MCP_CONFIGS) {
+    for (const config of this.configs) {
       const st = mcps[config.id];
       counts[st.state]++;
       const detail = st.state === 'up' ? `(${st.port})` : `(${st.reason})`;
       console.log(`  ${config.id}: ${st.state} ${detail}`);
     }
-    console.log(`${counts.up} up, ${counts.skipped} skipped, ${counts.failed} failed (of ${MCP_CONFIGS.length})\n`);
+    console.log(`${counts.up} up, ${counts.skipped} skipped, ${counts.failed} failed (of ${this.configs.length})\n`);
   }
 
-  /** Aggregated health endpoint: 200 if >=1 bridge is up, else 503. */
+  /**
+   * Aggregated health endpoint. 200 whenever >=1 MCP is up (including while others are down
+   * or mid-respawn): `ok` if all up, else `degraded` with per-MCP state/reason/restarts.
+   * 503 only if nothing at all is up.
+   */
   startHealthServer() {
     const app = express();
     app.get('/health', (req, res) => {
-      const { up, failed, mcps } = this.snapshot();
-      if (up > 0) {
-        res.status(200).json({ status: failed > 0 ? 'degraded' : 'ok', mcps });
-      } else {
-        res.status(503).json({ status: 'down', mcps });
+      try {
+        const { up, failed, mcps } = this.snapshot();
+        if (up > 0) {
+          res.status(200).json({ status: failed > 0 ? 'degraded' : 'ok', mcps });
+        } else {
+          res.status(503).json({ status: 'down', mcps });
+        }
+      } catch {
+        res.status(500).json({ status: 'error', error: 'health snapshot failed' });
       }
     });
     return new Promise((resolve, reject) => {
       const server = app.listen(HEALTH_PORT, '0.0.0.0', () => {
         debug(`health server listening on ${HEALTH_PORT}`);
+        server.removeListener('error', reject);
+        server.on('error', (err) => log(`health server error: ${err.message}`));
         resolve(server);
       });
       server.once('error', reject);
@@ -343,32 +518,54 @@ class MCPOrchestrator {
   }
 
   /**
-   * Gracefully shut down all MCPs
+   * Last-resort fault handler (uncaughtException / unhandledRejection). Logs message+stack
+   * only, marks the affected MCP failed when attributable, and NEVER exits the process.
    */
+  handleFatal(kind, err) {
+    try {
+      const msg = err && err.message ? err.message : String(err);
+      log(`${kind}: ${msg}`);
+      if (err && err.stack) log(String(err.stack).split('\n').slice(0, 8).join('\n'));
+      let config;
+      if (err && err.mcpId) config = this.configs.find((c) => c.id === err.mcpId);
+      if (!config && err && err.code === 'EADDRINUSE' && err.port) config = this.configs.find((c) => c.port === err.port);
+      if (config) this.setState(config, 'failed', `${kind}: ${msg}`.slice(0, 300));
+    } catch {
+      // never throw from the safety net
+    }
+  }
+
+  /** Gracefully shut down all MCPs */
   async shutdown() {
     if (this.isShuttingDown) return;
     this.isShuttingDown = true;
 
     debug('Shutting down all MCPs...');
-
+    for (const r of this.respawns.values()) if (r.timer) clearTimeout(r.timer);
     if (this.healthServer) this.healthServer.close();
 
-    // Stop bridges first
-    await Promise.all(this.bridges.map((b) => b.stop().catch((e) => debug(`Bridge stop error: ${e.message}`))));
+    const entries = [...this.mcps.entries()];
+    await Promise.all(entries.map(([id, { bridge }]) => bridge.stop().catch((e) => debug(`Bridge stop error ${id}: ${e.message}`))));
 
-    // Kill child processes
-    for (const [id, { process: child }] of this.mcps.entries()) {
+    for (const [id, { process: child }] of entries) {
       debug(`Killing ${id} (PID ${child.pid})`);
-      child.kill('SIGTERM');
+      try {
+        child.kill('SIGTERM');
+      } catch (e) {
+        debug(`kill error: ${e.message}`);
+      }
     }
 
-    // Wait a bit for clean shutdown, then force-kill
     await new Promise((resolve) => setTimeout(resolve, 2000));
 
-    for (const [id, { process: child }] of this.mcps.entries()) {
+    for (const [id, { process: child }] of entries) {
       if (child.exitCode === null && child.signalCode === null) {
         debug(`Force-killing ${id}`);
-        child.kill('SIGKILL');
+        try {
+          child.kill('SIGKILL');
+        } catch (e) {
+          debug(`kill error: ${e.message}`);
+        }
       }
     }
 
@@ -376,15 +573,16 @@ class MCPOrchestrator {
   }
 }
 
-// Global orchestrator instance
-let orchestrator;
-
 async function main() {
   console.log('\nMCP Unified Service Orchestrator\n');
 
-  orchestrator = new MCPOrchestrator();
+  const orchestrator = new MCPOrchestrator();
 
-  // Set up graceful shutdown
+  // Safety net: a stray throw/rejection (from any MCP's path) must not kill the other MCPs.
+  process.on('uncaughtException', (err) => orchestrator.handleFatal('uncaughtException', err));
+  process.on('unhandledRejection', (reason) => orchestrator.handleFatal('unhandledRejection', reason));
+
+  // Deliberate, operator-initiated shutdown only (not a child-failure path).
   process.on('SIGTERM', async () => {
     console.log('\nSIGTERM received, shutting down...');
     await orchestrator.shutdown();
@@ -399,18 +597,30 @@ async function main() {
 
   try {
     await orchestrator.startHealthServer();
-    await orchestrator.startAll();
-    console.log('Running. Press Ctrl+C to stop.\n');
-
-    // Keep the process alive
-    await new Promise(() => {}); // Never resolves
   } catch (err) {
-    console.error('Fatal error:', err.message);
+    // Startup misconfiguration of the health port itself (no MCP involved): the task is
+    // unusable without its health endpoint, so this exit is deliberate.
+    console.error('Fatal error: health server could not start:', err.message);
     process.exit(1);
   }
+  await orchestrator.startAll();
+  console.log('Running. Press Ctrl+C to stop.\n');
+  await new Promise(() => {}); // Never resolves
 }
 
-main().catch((err) => {
-  console.error('Startup error:', err);
-  process.exit(1);
-});
+// Only run when executed directly (so tests can import MCPOrchestrator).
+const isMain = (() => {
+  try {
+    return Boolean(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
+  main().catch((err) => {
+    // main() only rejects on a startup bug before the MCPs are serving.
+    console.error('Startup error:', err);
+    process.exit(1);
+  });
+}

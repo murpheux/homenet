@@ -224,7 +224,8 @@ export class MCPBridge {
   // ------------------------------------------------------------- child I/O
 
   writeChild(message, cb) {
-    if (this.exited) {
+    const stdin = this.childProcess.stdin;
+    if (this.exited || !stdin || stdin.destroyed || stdin.writableEnded) {
       cb(new Error('MCP process terminated'));
       return;
     }
@@ -277,7 +278,14 @@ export class MCPBridge {
   }
 
   setupChildProcessHandlers() {
-    const { stdout, stderr } = this.childProcess;
+    const { stdout, stderr, stdin } = this.childProcess;
+
+    // Stream errors (EPIPE on a dead child, etc.) are handled here, never thrown.
+    for (const [name, s] of [['stdin', stdin], ['stdout', stdout], ['stderr', stderr]]) {
+      if (s && typeof s.on === 'function') {
+        s.on('error', (err) => debug(`[${this.name}] ${name} error: ${err && err.message}`));
+      }
+    }
 
     stdout.on('data', (chunk) => {
       this.stdoutBuf += typeof chunk === 'string' ? chunk : this.decoder.write(chunk);
@@ -375,7 +383,12 @@ export class MCPBridge {
         debug(`[${this.name}] HTTP bridge listening on port ${this.actualPort}`);
         resolve();
       });
-      this.server.on('error', reject);
+      // Persistent listener: EADDRINUSE at bind rejects start(); later server errors are
+      // logged, never thrown.
+      this.server.on('error', (err) => {
+        debug(`[${this.name}] server error: ${err && err.message}`);
+        reject(err);
+      });
     });
   }
 
@@ -393,7 +406,7 @@ export class MCPBridge {
         return;
       }
       this.server.close((err) => {
-        if (err) reject(err);
+        if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') reject(err);
         else {
           debug(`[${this.name}] HTTP bridge stopped`);
           resolve();

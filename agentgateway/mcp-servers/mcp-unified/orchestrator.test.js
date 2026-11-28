@@ -1,0 +1,252 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import net from 'node:net';
+import { MCPOrchestrator } from './orchestrator.js';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function freePort() {
+  return new Promise((resolve) => {
+    const s = net.createServer();
+    s.listen(0, '0.0.0.0', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+function fakeChild() {
+  const c = new EventEmitter();
+  c.stdout = new EventEmitter();
+  c.stderr = new EventEmitter();
+  c.stdin = Object.assign(new EventEmitter(), { write: (_l, cb) => cb && cb() });
+  c.pid = Math.floor(Math.random() * 1e5);
+  c.exitCode = null;
+  c.signalCode = null;
+  c.kill = () => {
+    c.exitCode = 0;
+    setImmediate(() => c.emit('exit', 0, 'SIGTERM'));
+  };
+  return c;
+}
+
+/** Orchestrator over fake children. `spawnPlan[id]` is a function (call number) -> child | throws. */
+async function harness({ ids = ['a', 'b', 'c'], spawnPlan = {}, opts = {}, skip = [], ports } = {}) {
+  const ps = ports || (await Promise.all(ids.map(() => freePort())));
+  const configs = ids.map((id, i) => ({ id, name: id, port: ps[i], command: id, args: [] }));
+  const children = Object.fromEntries(ids.map((id) => [id, []]));
+  const calls = Object.fromEntries(ids.map((id) => [id, 0]));
+  const spawnFn = async (command) => {
+    calls[command]++;
+    const plan = spawnPlan[command];
+    const child = plan ? plan(calls[command]) : fakeChild();
+    children[command].push(child);
+    return child;
+  };
+  const orch = new MCPOrchestrator({
+    configs,
+    spawnFn,
+    backoffBaseMs: 5,
+    backoffMaxMs: 40,
+    ...opts,
+  });
+  orch.skipReason = (config) => (skip.includes(config.id) ? 'deliberately skipped' : null);
+  const realExit = process.exit;
+  const exitCalls = [];
+  process.exit = (code) => exitCalls.push(code);
+  const cleanup = async () => {
+    process.exit = realExit;
+    orch.isShuttingDown = true;
+    for (const r of orch.respawns.values()) if (r.timer) clearTimeout(r.timer);
+    for (const { bridge } of orch.mcps.values()) await bridge.stop().catch(() => {});
+  };
+  return { orch, configs, children, calls, exitCalls, cleanup };
+}
+
+const stateOf = (orch, id) => orch.state.get(id)?.state;
+async function waitFor(fn, ms = 2000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (fn()) return true;
+    await sleep(10);
+  }
+  return false;
+}
+
+test('a child that exits after `up` is respawned and returns to up (same port)', async () => {
+  const h = await harness({ ids: ['a', 'b'] });
+  try {
+    await h.orch.startAll();
+    assert.equal(stateOf(h.orch, 'a'), 'up');
+    const port = h.configs[0].port;
+    h.children.a[0].exitCode = 1;
+    h.children.a[0].emit('exit', 1, null);
+    assert.equal(stateOf(h.orch, 'a'), 'failed');
+    assert.match(h.orch.state.get('a').reason, /exited \(code 1/);
+    assert.ok(await waitFor(() => stateOf(h.orch, 'a') === 'up' && h.calls.a === 2));
+    assert.equal(h.orch.state.get('a').restarts, 1);
+    assert.equal(h.orch.state.get('a').port, port);
+    assert.equal(stateOf(h.orch, 'b'), 'up');
+    assert.deepEqual(h.exitCalls, []);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a skipped MCP is never respawned', async () => {
+  const h = await harness({ ids: ['a', 'b'], skip: ['b'] });
+  try {
+    await h.orch.startAll();
+    assert.equal(stateOf(h.orch, 'b'), 'skipped');
+    await sleep(60);
+    assert.equal(h.calls.b, 0);
+    assert.equal(stateOf(h.orch, 'b'), 'skipped');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('crash-loop guard trips and stops respawning', async () => {
+  // Every respawned child dies right after spawn (after bridge start).
+  const h = await harness({
+    ids: ['a', 'b'],
+    opts: { maxFailures: 4 },
+    spawnPlan: {
+      a: (n) => {
+        const c = fakeChild();
+        if (n > 1) setTimeout(() => { c.exitCode = 1; c.emit('exit', 1, null); }, 15);
+        return c;
+      },
+    },
+  });
+  try {
+    await h.orch.startAll();
+    h.children.a[0].exitCode = 1;
+    h.children.a[0].emit('exit', 1, null);
+    assert.ok(await waitFor(() => /crash-loop, giving up/.test(h.orch.state.get('a')?.reason || ''), 4000));
+    const callsAtTrip = h.calls.a;
+    await sleep(150);
+    assert.equal(h.calls.a, callsAtTrip, 'no further respawns after giving up');
+    assert.equal(stateOf(h.orch, 'a'), 'failed');
+    assert.equal(stateOf(h.orch, 'b'), 'up');
+    assert.deepEqual(h.exitCalls, []);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a spawn that throws or emits error leaves every other child up', async () => {
+  const h = await harness({
+    ids: ['a', 'b', 'c'],
+    spawnPlan: {
+      a: () => {
+        throw Object.assign(new Error('boom'), { code: 'ENOENT' });
+      },
+      b: () => {
+        const c = fakeChild();
+        setImmediate(() => c.emit('error', new Error('async spawn failure')));
+        return c;
+      },
+    },
+  });
+  try {
+    await h.orch.startAll();
+    assert.equal(stateOf(h.orch, 'a'), 'failed');
+    assert.match(h.orch.state.get('a').reason, /not found/);
+    assert.equal(stateOf(h.orch, 'c'), 'up');
+    assert.deepEqual(h.exitCalls, []);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('one bridge failing to bind does not prevent the others from starting', async () => {
+  const blocker = net.createServer();
+  await new Promise((r) => blocker.listen(0, '0.0.0.0', r));
+  const busy = blocker.address().port;
+  const [p1, p3] = await Promise.all([freePort(), freePort()]);
+  const h = await harness({ ids: ['a', 'b', 'c'], ports: [p1, busy, p3] });
+  try {
+    await h.orch.startAll();
+    assert.equal(stateOf(h.orch, 'a'), 'up');
+    assert.equal(stateOf(h.orch, 'b'), 'failed');
+    assert.match(h.orch.state.get('b').reason, /bridge: .*EADDRINUSE/);
+    assert.equal(stateOf(h.orch, 'c'), 'up');
+    // The child of the failed bridge was terminated, not leaked.
+    assert.equal(h.children.b[0].exitCode, 0);
+    assert.deepEqual(h.exitCalls, []);
+  } finally {
+    await h.cleanup();
+    await new Promise((r) => blocker.close(r));
+  }
+});
+
+test('a respawn that itself fails is recorded and retried with backoff, without unhandled rejection', async () => {
+  const rejections = [];
+  const onRej = (e) => rejections.push(e);
+  process.on('unhandledRejection', onRej);
+  const h = await harness({
+    ids: ['a', 'b'],
+    spawnPlan: {
+      a: (n) => {
+        if (n === 2 || n === 3) throw new Error(`respawn ${n} failed`);
+        return fakeChild();
+      },
+    },
+  });
+  try {
+    await h.orch.startAll();
+    h.children.a[0].exitCode = 1;
+    h.children.a[0].emit('exit', 1, null);
+    assert.ok(await waitFor(() => h.calls.a === 3 && /respawn 3 failed/.test(h.orch.state.get('a')?.reason || '')));
+    assert.equal(stateOf(h.orch, 'a'), 'failed'); // never a false up
+    assert.ok(await waitFor(() => stateOf(h.orch, 'a') === 'up' && h.calls.a === 4));
+    assert.equal(stateOf(h.orch, 'b'), 'up');
+    await sleep(30);
+    assert.deepEqual(rejections, []);
+    assert.deepEqual(h.exitCalls, []);
+  } finally {
+    process.off('unhandledRejection', onRej);
+    await h.cleanup();
+  }
+});
+
+test('/health logic: degraded (still serving) while a child is down; fatal handler never exits', async () => {
+  const h = await harness({ ids: ['a', 'b'] });
+  try {
+    await h.orch.startAll();
+    h.children.a[0].exitCode = 1;
+    h.children.a[0].emit('exit', 1, null);
+    const snap = h.orch.snapshot();
+    assert.equal(snap.up, 1);
+    assert.equal(snap.failed, 1);
+    assert.ok(snap.mcps.a.reason);
+
+    // Safety net: attributes EADDRINUSE by port, marks that MCP failed, does not exit.
+    h.orch.handleFatal('uncaughtException', Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE', port: h.configs[1].port }));
+    assert.equal(stateOf(h.orch, 'b'), 'failed');
+    h.orch.handleFatal('unhandledRejection', 'not an error object');
+    assert.deepEqual(h.exitCalls, []);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('writes to a dead child stdin are caught, not thrown', async () => {
+  const h = await harness({ ids: ['a'] });
+  try {
+    await h.orch.startAll();
+    const child = h.children.a[0];
+    child.stdin.write = () => {
+      throw new Error('EPIPE');
+    };
+    const { bridge } = h.orch.mcps.get('a');
+    let cbErr;
+    bridge.writeChild({ jsonrpc: '2.0', method: 'x' }, (e) => (cbErr = e));
+    assert.match(cbErr.message, /EPIPE/);
+    child.stdin.emit('error', new Error('EPIPE async')); // listener present: must not throw
+  } finally {
+    await h.cleanup();
+  }
+});
