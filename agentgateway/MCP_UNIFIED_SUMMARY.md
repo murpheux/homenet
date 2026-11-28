@@ -340,3 +340,20 @@ cd ~/AI_Workspace/Projects/HomeNet/agentgateway && bash scripts/validate-mcp-uni
 ```
 
 Questions or issues? See BUILD_MCP_UNIFIED.md or DEPLOY_MCP_UNIFIED.md.
+
+## Federation gotcha: 2026-07-28-only MCP children (fixed in 1.2.6)
+
+agentgateway federates all targets into one `/mcp` and takes the **intersection** of their MCP
+protocol versions. Any child that speaks only the stateless `2026-07-28` revision rejects
+`initialize` and collapses that intersection, so the gateway refuses `initialize` for **every**
+legacy client.
+
+- Symptom at the CLIENT: `-32022 ... the initialize handshake is not accepted`.
+- Check per-target `initialize` (POST to each bridge 8088-8093 from inside the mcp-unified
+  container) before blaming the gateway.
+- Cause (1.2.5): `awslabs.aws-documentation-mcp-server` 1.2.7 and `mcp-server-docker` 0.3.0
+  require the Python `mcp` SDK v2. Keep the SDK below v2 for these tools: `mcp<2` constraint in
+  the Dockerfile; the packages are pinned to the newest releases allowing mcp 1.x
+  (awslabs 1.1.30, mcp-server-docker 0.2.1). Do not bump without re-testing `initialize`.
+- `/health` now performs a real handshake per child and reports `{state, port, protocol, tools}`;
+  a child that spawns but fails the handshake is `degraded` with the error as `reason`.

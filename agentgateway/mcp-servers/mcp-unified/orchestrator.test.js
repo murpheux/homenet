@@ -49,6 +49,9 @@ async function harness({ ids = ['a', 'b', 'c'], spawnPlan = {}, opts = {}, skip 
     spawnFn,
     backoffBaseMs: 5,
     backoffMaxMs: 40,
+    probeFn: async () => ({ protocol: '2025-06-18', tools: 3 }),
+    probeRetries: 1,
+    probeRetryDelayMs: 5,
     ...opts,
   });
   orch.skipReason = (config) => (skip.includes(config.id) ? 'deliberately skipped' : null);
@@ -246,6 +249,89 @@ test('writes to a dead child stdin are caught, not thrown', async () => {
     bridge.writeChild({ jsonrpc: '2.0', method: 'x' }, (e) => (cbErr = e));
     assert.match(cbErr.message, /EPIPE/);
     child.stdin.emit('error', new Error('EPIPE async')); // listener present: must not throw
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('handshake failure marks only that child degraded, others up with protocol/tools, never exits', async () => {
+  const h = await harness({
+    ids: ['a', 'b', 'c'],
+    opts: {
+      probeFn: async (port) => {
+        if (port === h_ports[1]) throw new Error('initialize: -32022 modern-only');
+        return { protocol: '2025-06-18', tools: 7 };
+      },
+    },
+  });
+  const h_ports = h.configs.map((c) => c.port);
+  try {
+    await h.orch.startAll();
+    assert.equal(stateOf(h.orch, 'a'), 'up');
+    assert.equal(h.orch.state.get('a').protocol, '2025-06-18');
+    assert.equal(h.orch.state.get('a').tools, 7);
+    assert.equal(stateOf(h.orch, 'b'), 'degraded');
+    assert.match(h.orch.state.get('b').reason, /-32022/);
+    assert.equal(stateOf(h.orch, 'c'), 'up');
+    const snap = h.orch.snapshot();
+    assert.equal(snap.degraded, 1);
+    assert.equal(snap.failed, 0);
+    assert.equal(h.orch.respawns.get('b')?.attempts ?? 0, 0);
+    assert.deepEqual(h.exitCalls, []);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a hanging handshake times out and does not hang startup (real probe against a silent bridge)', async () => {
+  const h = await harness({ ids: ['a', 'b'], opts: { probeFn: undefined, probeTimeoutMs: 150 } });
+  // bridges are real but the fake children never answer, so the real probe must time out
+  try {
+    const t0 = Date.now();
+    await h.orch.startAll();
+    assert.ok(Date.now() - t0 < 3000, 'startup bounded by probe timeout');
+    assert.equal(stateOf(h.orch, 'a'), 'degraded');
+    assert.match(h.orch.state.get('a').reason, /timed out|handshake/);
+    assert.equal(stateOf(h.orch, 'b'), 'degraded');
+    assert.deepEqual(h.exitCalls, []);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a child that dies after a failed handshake is still respawned', async () => {
+  const h = await harness({
+    ids: ['a'],
+    opts: { probeFn: async () => { throw new Error('boom'); } },
+  });
+  try {
+    await h.orch.startAll();
+    assert.equal(stateOf(h.orch, 'a'), 'degraded');
+    h.children.a[0].exitCode = 1;
+    h.children.a[0].emit('exit', 1, null);
+    assert.ok(await waitFor(() => h.calls.a >= 2), 'respawn attempted');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a slow-booting child that fails the first probe recovers to up on retry', async () => {
+  let n = 0;
+  const h = await harness({
+    ids: ['a'],
+    opts: {
+      probeRetries: 3,
+      probeFn: async () => {
+        if (++n < 3) throw new Error('not ready');
+        return { protocol: '2025-06-18', tools: 2 };
+      },
+    },
+  });
+  try {
+    await h.orch.startAll();
+    assert.equal(stateOf(h.orch, 'a'), 'up');
+    assert.equal(h.orch.state.get('a').tools, 2);
+    assert.equal(n, 3);
   } finally {
     await h.cleanup();
   }

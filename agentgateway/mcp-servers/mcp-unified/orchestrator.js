@@ -87,7 +87,7 @@ const MCP_CONFIGS = [
     id: 'awsdocs',
     name: 'AWS Documentation MCP',
     port: 8090,
-    // Baked at build time (uv tool install ...==1.2.7); no runtime fetch.
+    // Baked at build time (uv tool install ...==1.1.30); no runtime fetch.
     command: 'awslabs.aws-documentation-mcp-server',
     args: [],
     description: 'AWS documentation and service API references',
@@ -116,7 +116,7 @@ const MCP_CONFIGS = [
     id: 'docker',
     name: 'Docker MCP',
     port: 8092,
-    // Baked at build time (uv tool install mcp-server-docker==0.3.0); no runtime fetch.
+    // Baked at build time (uv tool install mcp-server-docker==0.2.1); no runtime fetch.
     command: 'mcp-server-docker',
     args: [],
     env: { DOCKER_HOST: process.env.DOCKER_HOST || 'unix:///var/run/docker.sock' },
@@ -192,6 +192,60 @@ const log = (msg) => console.log(`[orchestrator] ${msg}`);
  * below runs inside its own try/catch, so a fault is recorded as that one MCP's `failed`
  * state (+ reason) and can never escape to the top level and take the other MCPs down.
  */
+/**
+ * Real MCP handshake against a bridge: initialize (2025-06-18) then tools/list. Resolves to
+ * { protocol, tools }; rejects with a descriptive Error on any failure (HTTP, JSON-RPC error,
+ * malformed reply, timeout). Callers must catch.
+ */
+export async function probeBridge(port, timeoutMs = 5000) {
+  const url = `http://localhost:${port}/mcp`;
+  const signal = AbortSignal.timeout(timeoutMs);
+  const post = async (body, sid) => {
+    const res = await fetch(url, {
+      method: 'POST',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(sid ? { 'Mcp-Session-Id': sid } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    return { res, text };
+  };
+  const parse = (r, what) => {
+    if (!r.res.ok) throw new Error(`${what}: HTTP ${r.res.status}`);
+    let j;
+    try {
+      j = JSON.parse(r.text);
+    } catch {
+      throw new Error(`${what}: non-JSON reply`);
+    }
+    if (j && j.error) throw new Error(`${what}: ${j.error.code} ${String(j.error.message).slice(0, 160)}`);
+    if (!j || typeof j.result !== 'object' || j.result === null) throw new Error(`${what}: no result`);
+    return j.result;
+  };
+  try {
+    const init = await post({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'orchestrator-probe', version: '0' } },
+    });
+    const ir = parse(init, 'initialize');
+    const sid = init.res.headers.get('mcp-session-id') || undefined;
+    await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, sid).catch(() => {});
+    const list = parse(await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, sid), 'tools/list');
+    return { protocol: ir.protocolVersion, tools: Array.isArray(list.tools) ? list.tools.length : 0 };
+  } catch (err) {
+    if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      throw new Error(`handshake timed out after ${timeoutMs}ms`);
+    }
+    throw err;
+  }
+}
+
 export class MCPOrchestrator {
   /**
    * @param {object} [opts] injectable for tests: configs, spawnFn, bridgeFactory,
@@ -209,6 +263,10 @@ export class MCPOrchestrator {
     // ~123s), so the guard trips at 6 failures within the window.
     this.maxFailures = opts.maxFailures ?? 6;
     this.stableMs = opts.stableMs ?? 60_000;
+    this.probeFn = opts.probeFn || probeBridge;
+    this.probeTimeoutMs = opts.probeTimeoutMs ?? 8000;
+    this.probeRetries = opts.probeRetries ?? 4;
+    this.probeRetryDelayMs = opts.probeRetryDelayMs ?? 3000;
     this.mcps = new Map(); // id -> { process, bridge, config } (live ones only)
     this.state = new Map(); // id -> { state: 'up'|'skipped'|'failed', reason?, port, ... }
     this.respawns = new Map(); // id -> { attempts, restarts, failures[], streak, timer, gaveUp, upSince }
@@ -225,12 +283,13 @@ export class MCPOrchestrator {
     return r;
   }
 
-  setState(config, state, reason) {
+  setState(config, state, reason, extra) {
     const r = this.respawns.get(config.id);
     this.state.set(config.id, {
       state,
       port: config.port,
       ...(reason ? { reason } : {}),
+      ...(extra || {}),
       ...(r && r.restarts > 0 ? { restarts: r.restarts } : {}),
       ...(r && state === 'failed' && r.attempts > 0 ? { respawn_attempts: r.attempts } : {}),
     });
@@ -383,7 +442,38 @@ export class MCPOrchestrator {
     reachedUp = true;
     this.setState(config, 'up');
     debug(`${config.name} bridge online at http://localhost:${config.port}/mcp`);
+    await this.verifyHandshake(config);
     return true;
+  }
+
+  /**
+   * Protocol-validity probe. Never throws, never exits, never touches respawn state: on failure
+   * the (still running) child is marked `degraded` with the handshake error as reason.
+   */
+  async verifyHandshake(config) {
+    let lastErr;
+    // Slow-booting children (node/npm MCPs) may not answer the first probe: retry a few times.
+    for (let attempt = 1; attempt <= this.probeRetries; attempt++) {
+      try {
+        const { protocol, tools } = await this.probeFn(config.port, this.probeTimeoutMs);
+        if (this.state.get(config.id)?.state !== 'up') return; // died/changed meanwhile
+        this.setState(config, 'up', undefined, { protocol, tools });
+        debug(`${config.id}: handshake ok (protocol ${protocol}, ${tools} tools)`);
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (this.isShuttingDown || this.state.get(config.id)?.state !== 'up') return;
+        if (attempt < this.probeRetries) await new Promise((r) => setTimeout(r, this.probeRetryDelayMs));
+      }
+    }
+    try {
+      if (this.isShuttingDown || this.state.get(config.id)?.state !== 'up') return;
+      const reason = `handshake failed: ${(lastErr && lastErr.message) || lastErr}`;
+      this.setState(config, 'degraded', reason);
+      log(`${config.id}: ${reason}`);
+    } catch (e) {
+      log(`${config.id}: handshake bookkeeping fault: ${e && e.message}`);
+    }
   }
 
   /** A child that had reached `up` died: tear down its bridge, then schedule a respawn. */
@@ -464,26 +554,31 @@ export class MCPOrchestrator {
     const mcps = {};
     let up = 0;
     let failed = 0;
+    let degraded = 0;
     for (const config of this.configs) {
       const st = this.state.get(config.id) || { state: 'failed', reason: 'not started', port: config.port };
       mcps[config.id] = st;
       if (st.state === 'up') up++;
+      if (st.state === 'degraded') {
+        up++; // serving (bridge up) but not protocol-valid
+        degraded++;
+      }
       if (st.state === 'failed') failed++;
     }
-    return { up, failed, mcps };
+    return { up, failed, degraded, mcps };
   }
 
   printSummary() {
     const { mcps } = this.snapshot();
-    const counts = { up: 0, skipped: 0, failed: 0 };
+    const counts = { up: 0, degraded: 0, skipped: 0, failed: 0 };
     console.log('\nMCP Unified summary:');
     for (const config of this.configs) {
       const st = mcps[config.id];
       counts[st.state]++;
-      const detail = st.state === 'up' ? `(${st.port})` : `(${st.reason})`;
+      const detail = st.state === 'up' ? `(${st.port}, ${st.protocol || '?'}, ${st.tools ?? '?'} tools)` : `(${st.reason})`;
       console.log(`  ${config.id}: ${st.state} ${detail}`);
     }
-    console.log(`${counts.up} up, ${counts.skipped} skipped, ${counts.failed} failed (of ${this.configs.length})\n`);
+    console.log(`${counts.up} up, ${counts.degraded} degraded, ${counts.skipped} skipped, ${counts.failed} failed (of ${this.configs.length})\n`);
   }
 
   /**
@@ -495,9 +590,9 @@ export class MCPOrchestrator {
     const app = express();
     app.get('/health', (req, res) => {
       try {
-        const { up, failed, mcps } = this.snapshot();
+        const { up, failed, degraded, mcps } = this.snapshot();
         if (up > 0) {
-          res.status(200).json({ status: failed > 0 ? 'degraded' : 'ok', mcps });
+          res.status(200).json({ status: failed > 0 || degraded > 0 ? 'degraded' : 'ok', mcps });
         } else {
           res.status(503).json({ status: 'down', mcps });
         }
