@@ -14,7 +14,8 @@
  *   node orchestrator.js
  *
  * Environment:
- *   OP_SERVICE_ACCOUNT_TOKEN: for 1Password MCP
+ *   /run/secrets/op_service_account_token: 1Password service-account token (Swarm secret)
+ *   OP_SERVICE_ACCOUNT_TOKEN: fallback for local dev if the secret file is absent
  *   GOOGLE_APPLICATION_CREDENTIALS: SA JSON path for the gcp MCP (skipped if unset/missing)
  *   MCP_WORKSPACE_DIR: filesystem MCP root (default /workspace)
  *   HEALTH_PORT: aggregated /health port (default 8080)
@@ -32,6 +33,27 @@ const debug = Debug('mcp-unified:orchestrator');
 
 const FS_ROOT = process.env.MCP_WORKSPACE_DIR || '/workspace';
 const HEALTH_PORT = Number(process.env.HEALTH_PORT || 8080);
+
+/**
+ * 1Password service-account token: the Swarm secret mount wins (keeps it out of the
+ * service env); OP_SERVICE_ACCOUNT_TOKEN is the local-dev / test fallback.
+ * Returns { token, problem }; the token value and its length are never logged.
+ */
+const OP_TOKEN_FILE = process.env.OP_TOKEN_FILE || '/run/secrets/op_service_account_token';
+function resolveOpToken() {
+  let fileProblem = null;
+  try {
+    const fromFile = fs.readFileSync(OP_TOKEN_FILE, 'utf8').trim();
+    if (fromFile) return { token: fromFile, problem: null };
+    fileProblem = 'token file is empty';
+  } catch (err) {
+    fileProblem = err.code === 'ENOENT' ? 'token file missing' : `token file unreadable (${err.code || 'error'})`;
+  }
+  const fromEnv = (process.env.OP_SERVICE_ACCOUNT_TOKEN || '').trim();
+  if (fromEnv) return { token: fromEnv, problem: null };
+  return { token: '', problem: `no token: ${fileProblem} and OP_SERVICE_ACCOUNT_TOKEN unset` };
+}
+const OP_TOKEN = resolveOpToken();
 
 // --- azure MCP: DISABLED (re-enable by uncommenting this block and the MCP_CONFIGS entry) ---
 // const AZURE_ORG = process.env.AZURE_DEVOPS_ORG || '';
@@ -83,13 +105,11 @@ const MCP_CONFIGS = [
     args: [],
     // Only the onepassword child receives these (per-child allowlist).
     env: {
-      ...(process.env.OP_SERVICE_ACCOUNT_TOKEN
-        ? { OP_SERVICE_ACCOUNT_TOKEN: process.env.OP_SERVICE_ACCOUNT_TOKEN }
-        : {}),
+      ...(OP_TOKEN.token ? { OP_SERVICE_ACCOUNT_TOKEN: OP_TOKEN.token } : {}),
       ENABLED_TOOLGROUPS: 'readonly',
       DANGEROUSLY_SKIP_ELICITATIONS: 'true',
     },
-    description: '1Password secrets and vaults (requires OP_SERVICE_ACCOUNT_TOKEN)',
+    description: '1Password secrets and vaults (requires the op_service_account_token secret or OP_SERVICE_ACCOUNT_TOKEN)',
   },
   {
     id: 'docker',
@@ -180,7 +200,7 @@ class MCPOrchestrator {
   /** Returns a skip reason string, or null if the MCP may start. */
   skipReason(config, env) {
     if (config.id === 'onepassword') {
-      if (!env.OP_SERVICE_ACCOUNT_TOKEN) return 'OP_SERVICE_ACCOUNT_TOKEN not set';
+      if (!env.OP_SERVICE_ACCOUNT_TOKEN) return OP_TOKEN.problem || 'no token';
       if (!binOnPath('onepassword-mcp-server')) return 'no onepassword-mcp-server binary';
     }
     if (config.id === 'docker' && !fs.existsSync('/var/run/docker.sock')) {

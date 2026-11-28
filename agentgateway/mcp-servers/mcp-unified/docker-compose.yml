@@ -11,9 +11,11 @@ services:
       TZ: America/Edmonton
       NODE_ENV: development
       DEBUG: "mcp-unified:*"
-      # 1Password Service Account token (optional for testing)
-      # Set if testing onepassword MCP, e.g.:
-      # OP_SERVICE_ACCOUNT_TOKEN: "your-token-here"
+    # 1Password service-account token: read from /run/secrets/op_service_account_token.
+    # Create it first: `make secret-create` (Swarm) or `docker secret create` in swarm mode;
+    # external secrets need swarm mode. Not passed as an env var.
+    secrets:
+      - op_service_account_token
     ports:
       # Map container ports (8088-8093) to host ports (8071-8076)
       # Host:Container mapping
@@ -55,3 +57,7 @@ services:
 #   depends_on:
 #     mcp-unified:
 #       condition: service_healthy
+
+secrets:
+  op_service_account_token:
+    external: true

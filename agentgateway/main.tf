@@ -100,11 +100,28 @@ variable "terraform_cloud_token" {
   default     = ""
 }
 
+# NOT consumed by Terraform any more: the token is a Swarm secret created out-of-band by
+# `make secret-create` (piped from TF_VAR_op_service_account_token) so it never lands in state.
+# Kept declared so that TF_VAR_op_service_account_token in op.env does not trigger an
+# undeclared-variable warning, and for rotation via `make secret-create`.
 variable "op_service_account_token" {
-  description = "1Password Service Account token for mcp-unified (onepassword-mcp-server@0.5.4)"
+  description = "1Password Service Account token for mcp-unified (unused by Terraform; see make secret-create)"
   type        = string
   sensitive   = true
   default     = ""
+}
+
+# Opaque Swarm ID of the out-of-band op_service_account_token secret (not the value).
+# The docker provider requires secret_id to mount a secret; the Makefile supplies it from
+# `docker secret inspect` on plan/apply/destroy.
+variable "op_token_secret_id" {
+  description = "Swarm secret ID of op_service_account_token (set by the Makefile)"
+  type        = string
+
+  validation {
+    condition     = length(var.op_token_secret_id) > 0
+    error_message = "op_token_secret_id is empty: run `make secret-create` first and use make plan/apply."
+  }
 }
 
 # azure MCP is currently disabled (orchestrator.js does not start it). Credentials kept so re-enabling is a small revert; unset values are reported by make check-secrets as NOT SET.
@@ -619,7 +636,7 @@ resource "docker_service" "mcp_unified" {
 
     container_spec {
       # Pinned to digest: tag-only images diff forever (Docker records the resolved digest in state). Bump both together.
-      image = "murpheux/mcp-unified:1.2.3@sha256:478fe0cbaa0e4e86be0f13d199b108ce302d745da2d6b70cd5c177a52eaab674"
+      image = "murpheux/mcp-unified:1.2.4@sha256:476f729c8fcdff96e646e9960e323ac0b6f46fa83933d84ca0ae0e9b66e08d43"
 
       healthcheck {
         test         = ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
@@ -633,6 +650,14 @@ resource "docker_service" "mcp_unified" {
         target = "/workspace"
         source = docker_volume.mcp_unified_agentfiles.name
         type   = "volume"
+      }
+
+      # 1Password service-account token: out-of-band Swarm secret (see make secret-create),
+      # referenced by ID only. Terraform never sees the value.
+      secrets {
+        secret_id   = var.op_token_secret_id
+        secret_name = "op_service_account_token"
+        file_name   = "/run/secrets/op_service_account_token"
       }
 
       # SECURITY: the host Docker socket, read-write, for the docker MCP. scarlet is the
@@ -691,9 +716,9 @@ resource "docker_service" "mcp_unified" {
         # },
         # GCP MCP: only when the secret file exists.
         var.gcp_service_account_json == "" ? {} : { "GOOGLE_APPLICATION_CREDENTIALS" = "/run/secrets/gcp-mcp-sa.json" },
-        # Only set OP_SERVICE_ACCOUNT_TOKEN when a token is supplied (default is "").
-        # An empty token won't break startup, but 1Password MCP will fail when called.
-        var.op_service_account_token == "" ? {} : { "OP_SERVICE_ACCOUNT_TOKEN" = var.op_service_account_token },
+        # OP_SERVICE_ACCOUNT_TOKEN is deliberately NOT in this env block (nor in state): it is a
+        # Swarm secret created out-of-band (`make secret-create`) and mounted at
+        # /run/secrets/op_service_account_token; orchestrator.js reads it from that file.
         # NOTE: ENABLED_TOOLGROUPS / DANGEROUSLY_SKIP_ELICITATIONS are deliberately NOT set
         # here: they are hard-coded in orchestrator.js (readonly / skip) so a stray env var
         # cannot widen the surface (an unrecognised tool-group value enables everything).
