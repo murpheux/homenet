@@ -4,17 +4,17 @@ This guide walks through building the mcp-unified Docker image and deploying it 
 
 ## Overview
 
-**mcp-unified** is a single Docker container that runs all 7 new MCPs as stdio subprocesses with pm2 lifecycle management:
+**mcp-unified** is a single Docker container that runs 6 enabled MCPs (azure disabled) as stdio subprocesses with pm2 lifecycle management:
 
 | Port | MCP | Command |
 |------|-----|---------|
-| 8081 | filesystem | `npx @modelcontextprotocol/server-filesystem` |
-| 8082 | drawio | `npx @drawio/mcp` |
-| 8083 | awsdocs | `uvx awslabs.aws-documentation-mcp-server@latest` |
-| 8084 | onepassword | `op mcp server` |
-| 8085 | docker | `uvx mcp-server-docker@latest` |
-| 8086 | gcp | `npx -y gcp-mcp` |
-| 8087 | azure | `npx -y @azure-devops/mcp@latest` |
+| 8088 | filesystem | `npx @modelcontextprotocol/server-filesystem` |
+| 8089 | drawio | `npx @drawio/mcp` |
+| 8090 | awsdocs | `uvx awslabs.aws-documentation-mcp-server@latest` |
+| 8091 | onepassword | `onepassword-mcp-server@0.5.4` (readonly) |
+| 8092 | docker | `uvx mcp-server-docker@latest` |
+| 8093 | gcp | `npx -y gcp-mcp` |
+| 8094 | azure | `npx -y @azure-devops/mcp@latest` |
 
 Each MCP is exposed as an HTTP endpoint via stdio→HTTP bridges (mcp-bridge.js).
 
@@ -114,9 +114,9 @@ cd ~/AI_Workspace/Projects/HomeNet/agentgateway/mcp-servers/mcp-unified
 docker-compose up -d
 
 # Verify endpoints are responding
-# Container ports: 8081-8087 (internal)
-# Host ports: 8071-8077 (exposed, test these)
-for port in {8071..8077}; do
+# Container ports: 8088-8093 (internal) + 8080 (aggregated /health)
+# Host ports: 8071-8076 (exposed, test these)
+for port in {8071..8076}; do
   echo "Testing port $port..."
   curl -s http://localhost:$port/health | jq .
 done
@@ -202,7 +202,7 @@ make plan
 # Review output for:
 # - New docker_service: mcp-unified
 # - New variable: op_service_account_token
-# - Updated docker_config: agentgateway.yaml (with 7 new MCP targets)
+# - Updated docker_config: agentgateway.yaml (with 6 enabled MCP targets)
 ```
 
 **Expected plan output changes:**
@@ -286,7 +286,7 @@ curl -sk \
 # 2. Test individual MCP availability (from inside the Swarm)
 # SSH to scarlet and run:
 docker --context=murpheux-scarlet run -it --rm --network mcp-net \
-  alpine sh -c 'apk add curl && curl http://mcp-unified:8081/health | jq .'
+  alpine sh -c 'apk add curl && curl http://mcp-unified:8080/health | jq .'
 ```
 
 ---
@@ -359,7 +359,7 @@ make apply
 
 - **Monitor:** agentgateway dashboard at `https://scarlet:9443/ui`
 - **Logs:** `docker service logs -f mcp-unified` (from scarlet)
-- **Health:** Each MCP exposes `/health` on its port (8081-8087)
+- **Health:** Each MCP exposes `/health` on its port (8088-8093); aggregated at 8080
 
 ---
 
@@ -368,12 +368,12 @@ make apply
 | File | Purpose |
 |------|---------|
 | `Dockerfile` | Builds mcp-unified image |
-| `orchestrator.js` | Manages 7 MCPs with pm2 |
+| `orchestrator.js` | Manages 6 enabled MCPs (azure disabled) with pm2 |
 | `mcp-bridge.js` | Stdio→HTTP bridge per MCP |
 | `package.json` | Node.js dependencies |
 | `docker-compose.yml` | Local testing |
 | `main.tf` | Swarm service definition |
-| `agentgateway.yaml` | AgentGateway config (7 new targets) |
+| `agentgateway.yaml` | AgentGateway config (6 enabled targets) |
 | `op.env` | 1Password secret references |
 | `scripts/validate-mcp-unified.sh` | Pre-flight validation |
 

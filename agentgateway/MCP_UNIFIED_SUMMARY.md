@@ -8,9 +8,9 @@
 
 ## What Was Built
 
-A **single Docker container** (`mcp-unified`) that runs all 7 new MCPs as stdio subprocesses with pm2 lifecycle management, exposing each on a different HTTP port:
-- **Internal (container/Swarm):** 8081-8087
-- **External (local testing):** 8071-8077 (host ports, mapped to container 8081-8087)
+A **single Docker container** (`mcp-unified`) that runs 6 enabled MCPs (azure disabled) as stdio subprocesses with pm2 lifecycle management, exposing each on a different HTTP port:
+- **Internal (container/Swarm):** 8088-8093
+- **External (local testing):** 8071-8076 (host ports, mapped to container 8088-8093)
 
 ### Architecture
 
@@ -20,16 +20,16 @@ A **single Docker container** (`mcp-unified`) that runs all 7 new MCPs as stdio 
 ├─────────────────────────────────────────────┤
 │                                             │
 │  mcp-unified container (pm2 orchestrator)   │
-│  Internal ports (8081-8087):                │
-│  ├─ 8081: filesystem                        │
-│  ├─ 8082: drawio                            │
-│  ├─ 8083: awsdocs                           │
-│  ├─ 8084: onepassword (op CLI)              │
-│  ├─ 8085: docker                            │
-│  ├─ 8086: gcp                               │
-│  └─ 8087: azure                             │
-│  Local testing ports (8071-8077):           │
-│  └─ Maps to container 8081-8087             │
+│  Internal ports (8088-8093):                │
+│  ├─ 8088: filesystem                        │
+│  ├─ 8089: drawio                            │
+│  ├─ 8090: awsdocs                           │
+│  ├─ 8091: onepassword (readonly)            │
+│  ├─ 8092: docker                            │
+│  ├─ 8093: gcp                               │
+│  └─ (8094 azure: disabled)                  │
+│  Local testing ports (8071-8076):           │
+│  └─ Maps to container 8088-8093             │
 │       ↑                                      │
 │       └─ orchestrator.js (pm2)              │
 │       └─ mcp-bridge.js (stdio→HTTP)         │
@@ -37,7 +37,7 @@ A **single Docker container** (`mcp-unified`) that runs all 7 new MCPs as stdio 
 │  agentgateway ──HTTP──→ mcp-unified:808X    │
 │       ↑                                      │
 │       ├─ Clients connect via port 9443      │
-│       └─ Requests → 7 MCPs                  │
+│       └─ Requests → 6 MCPs(azure off)                  │
 │                                             │
 └─────────────────────────────────────────────┘
 ```
@@ -46,7 +46,7 @@ A **single Docker container** (`mcp-unified`) that runs all 7 new MCPs as stdio 
 
 | Decision | Rationale |
 |----------|-----------|
-| **Single container** | Simpler to manage than 7 separate services |
+| **Single container** | Simpler to manage than 6 separate services |
 | **pm2 lifecycle** | Handles process restarts, cleanup, logging |
 | **Internal ports only** | No Swarm ingress exposure; agentgateway connects via mcp-net overlay |
 | **stdio MCPs** | Most MCPs only support stdio; HTTP bridge handles transport |
@@ -66,12 +66,12 @@ A **single Docker container** (`mcp-unified`) that runs all 7 new MCPs as stdio 
 - Pre-installs pm2 globally
 - Pre-installs some MCP packages (filesystem, drawio)
 - Runtime MCPs installed on first start (awsdocs, docker, gcp, azure via npx/uvx)
-- Exposes ports 8081-8087
-- Health checks on port 8081/health
+- Exposes ports 8088-8093
+- Health checks on port 8080/health (aggregated)
 
 **orchestrator.js** (270 lines)
 - Main entry point (runs with `node orchestrator.js`)
-- Defines 7 MCPs with their stdio commands
+- Defines 6 enabled MCPs (azure disabled) with their stdio commands
 - Uses pm2 programmatic API to start/manage processes
 - Creates HTTP servers for each MCP (via mcp-bridge.js)
 - Graceful shutdown (SIGTERM/SIGINT handlers)
@@ -92,7 +92,7 @@ A **single Docker container** (`mcp-unified`) that runs all 7 new MCPs as stdio 
 - Scripts for development (npm start, npm run dev, npm run logs)
 
 **docker-compose.yml**
-- Local testing setup (run mcp-unified on localhost:8081-8087)
+- Local testing setup (run mcp-unified on localhost:8088-8093)
 - Health checks configured
 - Environment variables for OP_SERVICE_ACCOUNT_TOKEN (optional)
 
@@ -135,28 +135,28 @@ mcp:
   targets:
     # ... existing 4 MCPs (github, terraform, context7, mslearn)
     
-    # New 7 MCPs from mcp-unified
+    # New 6 enabled MCPs from mcp-unified
     - name: filesystem
       mcp:
-        host: http://mcp-unified:8081/mcp
+        host: http://mcp-unified:8088/mcp
     - name: drawio
       mcp:
-        host: http://mcp-unified:8082/mcp
+        host: http://mcp-unified:8089/mcp
     - name: awsdocs
       mcp:
-        host: http://mcp-unified:8083/mcp
+        host: http://mcp-unified:8090/mcp
     - name: onepassword
       mcp:
-        host: http://mcp-unified:8084/mcp
+        host: http://mcp-unified:8091/mcp
     - name: docker
       mcp:
-        host: http://mcp-unified:8085/mcp
+        host: http://mcp-unified:8092/mcp
     - name: gcp
       mcp:
-        host: http://mcp-unified:8086/mcp
+        host: http://mcp-unified:8093/mcp
     - name: azure
       mcp:
-        host: http://mcp-unified:8087/mcp
+        host: http://mcp-unified:8094/mcp
 ```
 
 ### 4. Documentation
@@ -196,7 +196,7 @@ mcp:
 - [ ] Run validation: `bash scripts/validate-mcp-unified.sh`
 - [ ] Build Docker image: `docker build -t murpheux/mcp-unified:latest mcp-servers/mcp-unified/`
 - [ ] Test locally (optional): `docker-compose -f mcp-servers/mcp-unified/docker-compose.yml up`
-- [ ] Verify all 7 endpoints respond to health checks
+- [ ] Verify all 6 endpoints respond to health checks
 
 ### Deploy Phase
 - [ ] Review Terraform plan: `op run --env-file=op.env -- terraform plan`
@@ -216,13 +216,13 @@ mcp:
 
 | MCP | Port | Command | Transport | Status |
 |-----|------|---------|-----------|--------|
-| **filesystem** | 8081 (8071 test) | `npx @modelcontextprotocol/server-filesystem /Users/murpheux/projects` | stdio → HTTP | ✅ Ready |
-| **drawio** | 8082 (8072 test) | `npx @drawio/mcp` | stdio → HTTP | ✅ Ready |
-| **awsdocs** | 8083 (8073 test) | `uvx awslabs.aws-documentation-mcp-server@latest` | stdio → HTTP | ✅ Ready |
-| **onepassword** | 8084 (8074 test) | `op mcp server` | stdio → HTTP + `OP_SERVICE_ACCOUNT_TOKEN` | ✅ Ready |
-| **docker** | 8085 (8075 test) | `uvx mcp-server-docker@latest` | stdio → HTTP | ✅ Ready |
-| **gcp** | 8086 (8076 test) | `npx -y gcp-mcp` | stdio → HTTP | ✅ Ready |
-| **azure** | 8087 (8077 test) | `npx -y @azure-devops/mcp@latest` | stdio → HTTP | ✅ Ready |
+| **filesystem** | 8088 (8071 test) | `npx @modelcontextprotocol/server-filesystem /Users/murpheux/projects` | stdio → HTTP | ✅ Ready |
+| **drawio** | 8089 (8072 test) | `npx @drawio/mcp` | stdio → HTTP | ✅ Ready |
+| **awsdocs** | 8090 (8073 test) | `uvx awslabs.aws-documentation-mcp-server@latest` | stdio → HTTP | ✅ Ready |
+| **onepassword** | 8091 (8074 test) | `onepassword-mcp-server@0.5.4` (readonly) | stdio → HTTP + `OP_SERVICE_ACCOUNT_TOKEN` | ✅ Ready |
+| **docker** | 8092 (8075 test) | `uvx mcp-server-docker@latest` | stdio → HTTP | ✅ Ready |
+| **gcp** | 8093 (8076 test) | `npx -y gcp-mcp` | stdio → HTTP | ✅ Ready |
+| **azure** | 8094 (8077 test) | `npx -y @azure-devops/mcp@latest` | stdio → HTTP | disabled |
 
 ---
 
@@ -232,7 +232,7 @@ mcp:
 - ✅ No plaintext secrets in code/configs
 - ✅ 1Password Service Account token injected via `OP_SERVICE_ACCOUNT_TOKEN` env var
 - ✅ Gateway API keys remain in keyHash format
-- ✅ MCP ports (8081-8087) are internal-only (mcp-net overlay)
+- ✅ MCP ports (8088-8093) are internal-only (mcp-net overlay)
 
 ### Breaking Changes
 - ❌ **None.** Existing MCPs (github, terraform, context7, mslearn) are untouched
@@ -297,7 +297,7 @@ docker --context=murpheux-scarlet service logs mcp-unified
 | docker-compose.yml | `mcp-servers/mcp-unified/docker-compose.yml` | Local testing |
 | main.tf | `main.tf` | Terraform service config |
 | op.env | `op.env` | 1Password secret references |
-| agentgateway.yaml | `agentgateway.yaml` | AgentGateway config (7 new targets) |
+| agentgateway.yaml | `agentgateway.yaml` | AgentGateway config (6 enabled targets) |
 | BUILD_MCP_UNIFIED.md | `BUILD_MCP_UNIFIED.md` | Build & deploy guide |
 | DEPLOY_MCP_UNIFIED.md | `DEPLOY_MCP_UNIFIED.md` | Deployment checklist |
 | scripts/validate-mcp-unified.sh | `scripts/validate-mcp-unified.sh` | Pre-flight validation |
@@ -311,7 +311,7 @@ Before considering this complete:
 - [ ] All Docker files exist and are valid (Dockerfile, orchestrator.js, mcp-bridge.js, package.json)
 - [ ] Terraform variable `op_service_account_token` is defined in main.tf
 - [ ] Terraform service `mcp_unified` is defined in main.tf
-- [ ] agentgateway.yaml has 7 new MCP targets (filesystem through azure)
+- [ ] agentgateway.yaml has 6 enabled MCP targets (filesystem through azure)
 - [ ] op.env has `TF_VAR_op_service_account_token` reference
 - [ ] Validation script exists and is executable
 - [ ] BUILD_MCP_UNIFIED.md provides step-by-step instructions
@@ -325,7 +325,7 @@ Before considering this complete:
 Deployment is successful when:
 
 1. ✅ `mcp-unified` service shows `Running` in `docker service ps`
-2. ✅ All 7 MCPs report `healthy` on their `/health` endpoints
+2. ✅ All 6 enabled MCPs report `healthy` on their `/health` endpoints
 3. ✅ agentgateway logs show `mcp_unified_target_initialized` messages
 4. ✅ Agents can call tools from filesystem, drawio, awsdocs, onepassword, docker, gcp, and azure MCPs
 5. ✅ Existing MCPs (github, terraform, context7, mslearn) continue to work

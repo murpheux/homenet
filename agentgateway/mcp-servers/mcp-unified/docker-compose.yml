@@ -1,8 +1,6 @@
-version: '3.8'
-
 services:
   # Local test: runs mcp-unified container on localhost
-  # Exposes all 7 MCPs on ports 8081-8087
+  # Exposes 6 MCPs on ports 8088-8093 (aggregated /health on 8080)
   mcp-unified:
     build:
       context: .
@@ -17,18 +15,19 @@ services:
       # Set if testing onepassword MCP, e.g.:
       # OP_SERVICE_ACCOUNT_TOKEN: "your-token-here"
     ports:
-      # Map container ports (8088-8094) to host ports (8071-8077)
+      # Map container ports (8088-8093) to host ports (8071-8076)
       # Host:Container mapping
-      - "8071:8088"  # filesystem    (host:8071 → container:8088)
-      - "8072:8089"  # drawio        (host:8072 → container:8089)
-      - "8073:8090"  # awsdocs       (host:8073 → container:8090)
-      - "8074:8091"  # onepassword   (host:8074 → container:8091)
-      - "8075:8092"  # docker        (host:8075 → container:8092)
-      - "8076:8093"  # gcp           (host:8076 → container:8093)
-      - "8077:8094"  # azure         (host:8077 → container:8094)
+      - "127.0.0.1:8071:8088"  # filesystem    (host:8071 → container:8088)
+      - "127.0.0.1:8072:8089"  # drawio        (host:8072 → container:8089)
+      - "127.0.0.1:8073:8090"  # awsdocs       (host:8073 → container:8090)
+      - "127.0.0.1:8074:8091"  # onepassword   (host:8074 → container:8091)
+      - "127.0.0.1:8075:8092"  # docker        (host:8075 → container:8092)
+      - "127.0.0.1:8076:8093"  # gcp           (host:8076 → container:8093)
+      # 8077->8094: unused while the azure MCP is disabled
+      - "127.0.0.1:8077:8094"  # azure         (host:8077 → container:8094)
     healthcheck:
-      # Test against container port 8088 (filesystem MCP)
-      test: ["CMD", "curl", "-f", "http://localhost:8088/health"]
+      # Aggregated orchestrator health (container port 8080)
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -45,7 +44,7 @@ services:
 #   container_name: agentgateway-test
 #   ports:
 #     - "9443:9443"
-#     - "8080:8080"
+#     - "127.0.0.1:8080:8080"
 #   environment:
 #     TZ: America/Edmonton
 #     ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

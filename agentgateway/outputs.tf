@@ -36,3 +36,9 @@ output "agentgateway_secret_ids" {
     for key, secret in docker_secret.agentgateway : key => secret.id
   }
 }
+
+# mcp-unified filesystem MCP workspace (node-local on scarlet)
+output "mcp_unified_workspace_volume" {
+  description = "mcp-unified workspace volume name; data at /var/lib/docker/volumes/<name>/_data on scarlet"
+  value       = docker_volume.mcp_unified_agentfiles.name
+}

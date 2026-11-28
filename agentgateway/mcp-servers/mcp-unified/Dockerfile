@@ -1,5 +1,5 @@
-# Multi-MCP unified service (filesystem, drawio, awsdocs, onepassword, docker, gcp, azure)
-# Runs all 7 MCPs as stdio subprocesses with pm2, exposed via HTTP bridge on ports 8081-8087
+# Multi-MCP unified service (filesystem, drawio, awsdocs, onepassword, docker, gcp; azure disabled)
+# Runs 6 enabled MCPs as stdio subprocesses (spawned by orchestrator.js), exposed via HTTP bridges on ports 8088-8093; aggregate /health on 8080. The azure MCP is disabled in orchestrator.js
 FROM node:22-alpine AS base
 
 # Install system dependencies: Python 3.12, Rust/Cargo, curl, git, build tools
@@ -17,60 +17,77 @@ RUN apk add --no-cache \
     unzip \
     && ln -sf /usr/bin/python3 /usr/bin/python
 
-# Install uv (fast Python package manager and runner)
-# Used by uvx to run awslabs.aws-documentation-mcp-server and mcp-server-docker
-# The installer puts uv in ~/.local/bin and updates ~/.bashrc, but we need to ensure it's available
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
-    && mkdir -p /usr/local/bin \
-    && ln -sf /root/.local/bin/uv /usr/local/bin/uv \
-    && ln -sf /root/.local/bin/uvx /usr/local/bin/uvx \
-    && uv --version \
-    && uvx --version
+# uv, copied from a digest-pinned upstream image (no curl|sh). ghcr.io/astral-sh/uv:0.13.10
+# (index digest below, resolved with `docker buildx imagetools inspect`).
+COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f /uv /uvx /bin/
 
-# 1Password CLI: Not available in Alpine standard repos
-# The onepassword MCP will be skipped at runtime if OP_SERVICE_ACCOUNT_TOKEN is not set
-# Note: If you need to use the onepassword MCP, you must provide OP_SERVICE_ACCOUNT_TOKEN env var
-# and handle authentication outside the container
+# Python MCPs baked at build time at pinned versions; nothing is fetched from PyPI at
+# runtime (UV_OFFLINE=1 below). The console scripts are listed so the names the
+# orchestrator launches are verified, not guessed.
+ENV UV_TOOL_BIN_DIR=/usr/local/bin
+RUN uv tool install awslabs.aws-documentation-mcp-server==1.2.7 \
+    && uv tool install mcp-server-docker==0.3.0 \
+    && echo "--- installed console scripts:" && ls -la /usr/local/bin | grep -E 'awslabs|mcp-server'
 
-# Install npm packages globally: pm2 and MCP bridge dependencies
-RUN npm install -g pm2 express http-proxy-middleware debug
+# 1Password CLI static binary (not in Alpine repos). Needed as a dependency of
+# onepassword-mcp-server (it shells out to `op`); `op` itself has no MCP subcommand. 1Password publishes no sha256 file
+# (only detached GPG signatures), so the hashes of the exact v2.30.3 zips are recorded
+# here as the pin (computed 2026-11-28 from cache.agilebits.com):
+#   amd64 a16307ebcecb40fd091d7a6ff4f0c380c3c0897c4f4616de2c5d285e57d5ee28
+#   arm64 39bd361b2cd4819ea757583624eeda33f6062ba5ccfc2b90ad0764aed94cd1c4
+# At runtime the orchestrator skips the onepassword MCP if its server binary is absent.
+ARG TARGETARCH
+RUN set -eu; arch="${TARGETARCH:-amd64}"; \
+    case "$arch" in \
+      amd64) sum=a16307ebcecb40fd091d7a6ff4f0c380c3c0897c4f4616de2c5d285e57d5ee28 ;; \
+      arm64) sum=39bd361b2cd4819ea757583624eeda33f6062ba5ccfc2b90ad0764aed94cd1c4 ;; \
+      *) echo "unsupported arch $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://cache.agilebits.com/dist/1P/op2/pkg/v2.30.3/op_linux_${arch}_v2.30.3.zip" -o /tmp/op.zip; \
+    echo "${sum}  /tmp/op.zip" | sha256sum -c -; \
+    unzip -o /tmp/op.zip op -d /usr/local/bin; \
+    chmod +x /usr/local/bin/op; \
+    rm -f /tmp/op.zip; \
+    op --version
 
-# Pre-install MCP packages to avoid startup delay (optional, can also install on first run)
-# Install filesystem MCP
-RUN npm install -g @modelcontextprotocol/server-filesystem
+# Default root for the filesystem MCP (override with a volume at /workspace)
+RUN mkdir -p /workspace
 
-# Install docker MCP via npm (gcp and azure as well, if available)
-RUN npm install -g @modelcontextprotocol/server-docker 2>/dev/null || true
-
-# Azure and GCP MCPs (may not be on npm; handled via npx -y in orchestrator)
-# drawio MCP (try both naming conventions)
-RUN npm install -g @drawio/mcp 2>/dev/null || npm install -g @next-ai-drawio/mcp-server 2>/dev/null || true
-
-# AWS Docs and others will be fetched at runtime via uvx/npx -y
+# MCP packages, pinned. This container gets the host Docker socket (root-equivalent
+# host control), so nothing npm-based may be resolved at runtime. They are pinned exactly
+# in package.json + package-lock.json and installed below with `npm ci --ignore-scripts`
+# (no floating transitive deps, no install scripts). Pins (resolved 2026-11-28):
+#   @modelcontextprotocol/server-filesystem 2.4.1  (bin: mcp-server-filesystem)
+#   @drawio/mcp                             1.13.1 (bin: drawio-mcp)
+#   gcp-mcp                                 1.0.2  (bin: gcp-mcp)
+#   @azure-devops/mcp                       2.11.1 (bin: mcp-server-azuredevops)
+#   onepassword-mcp-server                  0.5.4  (bin: onepassword-mcp-server)
+# orchestrator.js runs these binaries directly (no npx). The uvx MCPs are pinned in
+# orchestrator.js args (awslabs.aws-documentation-mcp-server@1.2.7, mcp-server-docker@0.3.0).
+# azure-devops is inert while the azure MCP is disabled; kept so re-enabling needs no image change.
 
 # Set working directory and copy application files
 WORKDIR /app
 COPY orchestrator.js /app/
 COPY mcp-bridge.js /app/
-COPY package.json /app/
+COPY package.json package-lock.json /app/
 
-# Install local dependencies (express, debug, etc.)
-RUN npm install
+# Install locked dependencies (orchestrator libs + the MCP packages above); no scripts.
+RUN npm ci --ignore-scripts
+ENV PATH="/app/node_modules/.bin:${PATH}"
 
-# Expose ports 8088-8094 for MCPs
-EXPOSE 8088 8089 8090 8091 8092 8093 8094
+# 8080: aggregated /health; 8088-8093: per-MCP HTTP bridges
+EXPOSE 8080 8088 8089 8090 8091 8092 8093
 
 # Set environment defaults (OP_SERVICE_ACCOUNT_TOKEN and others passed at runtime)
-ENV NODE_ENV=production \
+ENV UV_OFFLINE=1 \
+    NODE_ENV=production \
     TZ=America/Edmonton \
     PATH="/usr/local/bin:/root/.cargo/bin:/root/.local/bin:${PATH}"
 
-# Ensure pm2 is in PATH
-RUN which pm2
+# Health check: aggregated orchestrator endpoint (200 when at least one MCP bridge is up)
+HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
+    CMD curl -fsS http://localhost:8080/health || exit 1
 
-# Health check: curl localhost:8081 (filesystem MCP bridge) should respond
-HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
-    CMD curl -f http://localhost:8081/health || exit 1
-
-# Start orchestrator (runs MCPs via pm2, bridges to HTTP)
+# Start orchestrator (spawns MCPs, bridges to HTTP)
 CMD ["node", "orchestrator.js"]

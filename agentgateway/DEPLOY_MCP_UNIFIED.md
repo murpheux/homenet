@@ -2,7 +2,7 @@
 
 **Status:** Ready for deployment  
 **Last updated:** 2026-11-27  
-**MCPs included:** 7 (filesystem, drawio, awsdocs, onepassword, docker, gcp, azure)
+**MCPs included:** 6 enabled (azure disabled): filesystem, drawio, awsdocs, onepassword, docker, gcp
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### Docker Container (mcp-servers/mcp-unified/)
 - ✅ `Dockerfile` — Alpine Node.js 22 + Python 3.12 + Rust + 1Password CLI
-- ✅ `orchestrator.js` — pm2 lifecycle manager for 7 stdio MCPs + HTTP bridges
+- ✅ `orchestrator.js` — pm2 lifecycle manager for 6 enabled stdio MCPs + HTTP bridges
 - ✅ `mcp-bridge.js` — Stdio↔HTTP bridge (SSE transport)
 - ✅ `package.json` — Node.js dependencies
 - ✅ `.dockerignore` — Build artifact exclusions
@@ -22,7 +22,7 @@
 
 ### Configuration
 - ✅ `op.env` — Added `TF_VAR_op_service_account_token` reference
-- ✅ `agentgateway.yaml` — Added 7 new MCP targets (filesystem through azure on ports 8081-8087)
+- ✅ `agentgateway.yaml` — Added 6 enabled MCP targets (filesystem through azure on ports 8088-8093)
 
 ### Documentation & Validation
 - ✅ `BUILD_MCP_UNIFIED.md` — Step-by-step build & deploy guide
@@ -81,7 +81,7 @@ docker images | grep mcp-unified
 # Optional: Test locally
 docker-compose up -d
 sleep 5
-for port in {8081..8087}; do
+for port in {8088..8093}; do
   curl -s http://localhost:$port/health | jq .status 2>/dev/null || echo "Port $port: not ready"
 done
 docker-compose down
@@ -103,7 +103,7 @@ make plan
 
 # Review output for:
 # ✓ docker_service.mcp_unified will be created
-# ✓ docker_config.agentgateway will be updated (agentgateway.yaml with 7 new targets)
+# ✓ docker_config.agentgateway will be updated (agentgateway.yaml with 6 enabled targets)
 # ✗ No unexpected resource changes
 # ✗ No resources being destroyed
 ```
@@ -112,7 +112,7 @@ make plan
 ```bash
 # This will:
 # 1. Create the mcp-unified Swarm service
-# 2. Update agentgateway.yaml config with 7 new MCP targets
+# 2. Update agentgateway.yaml config with 6 enabled MCP targets
 # 3. Roll agentgateway service (restarts once)
 
 make apply
@@ -141,7 +141,7 @@ make logs
 
 # Test that MCPs are reachable from agentgateway
 docker --context=murpheux-scarlet run -it --rm --network mcp-net alpine sh -c \
-  'apk add curl && for port in {8081..8087}; do echo "Port $port:" && curl -s http://mcp-unified:$port/health | grep status || echo FAIL; done'
+  'apk add curl && for port in {8088..8093}; do echo "Port $port:" && curl -s http://mcp-unified:$port/health | grep status || echo FAIL; done'
 
 # Expected: All ports return "status": "healthy"
 
@@ -159,7 +159,7 @@ curl -sk -H "Authorization: Bearer $AGENTGW_KEY" https://scarlet:9443/v1/models 
 ### Do NOT
 - ❌ Run `terraform destroy` without understanding the impact
 - ❌ Edit `agentgateway.yaml` directly on the Swarm; always edit the repo and `make apply`
-- ❌ Expose ports 8081-8087 on the Swarm ingress (they're internal-only on mcp-net)
+- ❌ Expose ports 8088-8093 on the Swarm ingress (they're internal-only on mcp-net)
 - ❌ Store the 1Password Service Account token in plaintext anywhere
 
 ### Do
@@ -208,9 +208,9 @@ curl -sk -H "Authorization: Bearer $AGENTGW_KEY" https://scarlet:9443/mcp -H "Co
 docker --context=murpheux-scarlet service logs mcp-unified
 
 # Should see startup messages like:
-# Starting filesystem on port 8081
-# Starting drawio on port 8082
-# ... (all 7 MCPs)
+# Starting filesystem on port 8088
+# Starting drawio on port 8089
+# ... (6 enabled MCPs (azure disabled))
 # All MCPs started successfully
 
 # Should NOT see:
@@ -234,8 +234,8 @@ docker --context=murpheux-scarlet service ps -a mcp-unified
 | Issue | Symptoms | Solution |
 |-------|----------|----------|
 | mcp-unified won't start | Stuck in "Starting" for >2 min | Check `docker service ps --no-trunc`, rebuild image |
-| agentgateway won't connect to MCPs | "MCP error" in logs | Check mcp-net connectivity, verify port 8081-8087 are open |
-| onepassword MCP returns auth error | 401 from `op mcp server` | Verify `OP_SERVICE_ACCOUNT_TOKEN` is set and valid |
+| agentgateway won't connect to MCPs | "MCP error" in logs | Check mcp-net connectivity, verify port 8088-8093 are open |
+| onepassword MCP returns auth error | auth error from `onepassword-mcp-server` | Verify `OP_SERVICE_ACCOUNT_TOKEN` is set and valid |
 | MCPs crash repeatedly | Restart loop in logs | Check `docker service logs mcp-unified`, rebuild Dockerfile |
 | Config changes don't apply | Old targets still visible | Use `make apply`, never edit config in UI |
 
@@ -248,8 +248,8 @@ See **BUILD_MCP_UNIFIED.md** for detailed troubleshooting.
 After successful deployment:
 
 1. ✅ `mcp-unified` service runs on `softcraftscarlet`
-2. ✅ 7 MCPs (filesystem, drawio, awsdocs, onepassword, docker, gcp, azure) are healthy on ports 8081-8087
-3. ✅ agentgateway connects to all 7 MCPs via `mcp-net` overlay
+2. ✅ 6 enabled MCPs, azure disabled (filesystem, drawio, awsdocs, onepassword, docker, gcp) are healthy on ports 8088-8093
+3. ✅ agentgateway connects to 6 enabled MCPs (azure disabled) via `mcp-net` overlay
 4. ✅ Tools from these MCPs become available to agents using agentgateway
 5. ✅ No existing MCPs (github, terraform, context7, mslearn) are affected
 

@@ -357,8 +357,9 @@ mcp:
           remove:
             - authorization
 
-    # mcp-unified Service (single container running 7 MCPs as stdio subprocesses with pm2)
-    # Each MCP is exposed on its own HTTP port (8088-8094) via stdio→HTTP bridges.
+    # mcp-unified Service (single container running 6 MCPs as stdio subprocesses, spawned directly by orchestrator.js; no pm2)
+    # Each MCP is exposed on its own HTTP port (8088-8093) via stdio→HTTP bridges.
+    # Active targets use ports 8088-8093 (azure on 8094 is disabled, see below).
     # Service hostname: mcp-unified (Swarm DNS on mcp-net overlay)
 
     - name: filesystem
@@ -385,6 +386,7 @@ mcp:
       mcp:
         host: http://mcp-unified:8093/mcp
 
-    - name: azure
-      mcp:
-        host: http://mcp-unified:8094/mcp
+    # azure MCP disabled — re-enable with main.tf + orchestrator.js
+    # - name: azure
+    #   mcp:
+    #     host: http://mcp-unified:8094/mcp

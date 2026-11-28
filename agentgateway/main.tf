@@ -101,7 +101,40 @@ variable "terraform_cloud_token" {
 }
 
 variable "op_service_account_token" {
-  description = "1Password Service Account token for mcp-unified (op mcp server)"
+  description = "1Password Service Account token for mcp-unified (onepassword-mcp-server@0.5.4)"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+# azure MCP is currently disabled (orchestrator.js does not start it). Credentials kept so re-enabling is a small revert; unset values are reported by make check-secrets as NOT SET.
+variable "azure_devops_org" {
+  description = "Azure DevOps organization name (https://dev.azure.com/<org>)"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "azure_devops_email" {
+  description = "Azure DevOps account email (PAT owner)"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "azure_devops_pat" {
+  description = "Azure DevOps personal access token"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+# GCP MCP (mcp-unified): full service-account JSON, delivered as a Swarm secret file.
+# NOTE: state exposure is inherent (docker_secret.data lands in Terraform Cloud state
+# either way, as the TLS secret already does); acceptable for a home lab with a narrowly
+# scoped, rotated service-account key.
+variable "gcp_service_account_json" {
+  description = "GCP service-account key JSON for the gcp MCP"
   type        = string
   sensitive   = true
   default     = ""
@@ -196,6 +229,14 @@ resource "docker_network" "mcp_net" {
   driver = "overlay"
 }
 
+# Dedicated network for mcp-unified: its bridges (:8088-8093, incl. the Docker-daemon
+# MCP on :8092) are reachable only by agentgateway, so a compromised mcp-github,
+# mcp-terraform or mcp-context7 on mcp-net can no longer POST to them.
+resource "docker_network" "mcp_unified_net" {
+  name   = "mcp-unified-net"
+  driver = "overlay"
+}
+
 # 2. Docker Swarm Service for Agentgateway
 #
 # The LLM API and the built-in UI run in the SAME agentgateway process on port 9443
@@ -207,7 +248,8 @@ resource "docker_service" "agentgateway" {
 
   task_spec {
     container_spec {
-      image = "cr.agentgateway.dev/agentgateway:v1.7.0"
+      # Pinned to digest: tag-only images diff forever (Docker records the resolved digest in state). Bump both together.
+      image = "cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b"
 
       # User 1000:1000 from original docker-compose
       user = "1000:1000"
@@ -322,8 +364,12 @@ resource "docker_service" "agentgateway" {
       constraints = ["node.hostname == softcraftscarlet"]
     }
 
+    # mcp-net: mcp-github/mcp-terraform/mcp-context7. mcp-unified-net: mcp-unified.
     networks_advanced {
       id = docker_network.mcp_net.id
+    }
+    networks_advanced {
+      id = docker_network.mcp_unified_net.id
     }
   }
 
@@ -518,12 +564,49 @@ resource "docker_service" "mcp_context7" {
   }
 }
 
+# Workspace for the filesystem MCP (/workspace in mcp-unified): a node-local volume on
+# scarlet. Task placement is pinned to node.hostname == softcraftscarlet, so the volume
+# is created on the node that runs the task; data lives at
+# /var/lib/docker/volumes/mcp-unified_agentfiles/_data on that host. It is not synced
+# from anywhere. NFS is deliberately not used: an unreachable share previously blocked
+# task start. The volume is lost if the node's Docker state is pruned, so it holds
+# scratch/agent output, not primary copies.
+resource "docker_volume" "mcp_unified_agentfiles" {
+  name   = "mcp-unified_agentfiles"
+  driver = "local"
+}
+
+# The old empty local volume: forget it without deleting it.
+removed {
+  from = docker_volume.mcp_unified_workspace
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+# GCP service-account key as a Swarm secret, only when supplied. Secrets are immutable:
+# the content hash in the name makes a changed key create a new secret first.
+# NOTE: key material ends up in Terraform Cloud state (see var.gcp_service_account_json).
+resource "docker_secret" "mcp_unified_gcp_sa" {
+  count = nonsensitive(var.gcp_service_account_json != "") ? 1 : 0
+
+  name = "agentgateway_gcp_sa_${substr(sha256(var.gcp_service_account_json), 0, 12)}"
+  data = base64encode(var.gcp_service_account_json)
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
 # 3d. mcp-unified Service
-# Runs all 7 new MCPs (filesystem, drawio, awsdocs, onepassword, docker, gcp, azure)
-# as stdio subprocesses with pm2 lifecycle management, exposed via HTTP bridges on ports 8081-8087.
+# Runs 6 MCPs (filesystem, drawio, awsdocs, onepassword, docker, gcp; azure is disabled)
+# as stdio subprocesses spawned and supervised directly by orchestrator.js (no pm2),
+# exposed via HTTP bridges on ports 8088-8093; aggregated /health on 8080.
 #
-# No ports are published to Swarm ingress; MCPs are accessed internally via mcp-net overlay.
-# agentgateway connects to mcp-unified:8081, mcp-unified:8082, ... mcp-unified:8087 (service DNS).
+# No ports are published to Swarm ingress; MCPs are accessed internally via the dedicated
+# mcp-unified-net overlay, shared only with agentgateway (not mcp-net).
+# agentgateway connects to mcp-unified:8088 ... mcp-unified:8093 (service DNS).
 #
 # The container requires OP_SERVICE_ACCOUNT_TOKEN for 1Password MCP authentication.
 resource "docker_service" "mcp_unified" {
@@ -531,28 +614,91 @@ resource "docker_service" "mcp_unified" {
 
   task_spec {
     networks_advanced {
-      id = docker_network.mcp_net.id
+      id = docker_network.mcp_unified_net.id
     }
 
     container_spec {
-      image = "murpheux/mcp-unified:latest"
+      # Pinned to digest: tag-only images diff forever (Docker records the resolved digest in state). Bump both together.
+      image = "murpheux/mcp-unified:1.2.3@sha256:478fe0cbaa0e4e86be0f13d199b108ce302d745da2d6b70cd5c177a52eaab674"
 
-      # Start the pm2-managed orchestrator that spawns all 7 MCPs and bridges them to HTTP
+      healthcheck {
+        test         = ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+        interval     = "30s"
+        timeout      = "10s"
+        retries      = 3
+        start_period = "1m30s"
+      }
+
+      mounts {
+        target = "/workspace"
+        source = docker_volume.mcp_unified_agentfiles.name
+        type   = "volume"
+      }
+
+      # SECURITY: the host Docker socket, read-write, for the docker MCP. scarlet is the
+      # Swarm MANAGER, so this socket is root on all 3 nodes: whoever can drive it can
+      # start privileged containers anywhere in the cluster, read every service's env
+      # and mount any Swarm secret (API keys, TLS key, the 1Password token). Anything
+      # that can reach :8092 or run code in this container owns the cluster. Mitigations:
+      # packages pinned and baked at build time (no runtime npm/PyPI), per-child env
+      # allowlist, payload logging off, and a dedicated mcp-unified-net so only
+      # agentgateway can reach the bridges. Do not widen access to this service.
+      mounts {
+        target = "/var/run/docker.sock"
+        source = "/var/run/docker.sock"
+        type   = "bind"
+      }
+
+      # GCP service-account key (only when var.gcp_service_account_json is set).
+      dynamic "secrets" {
+        for_each = docker_secret.mcp_unified_gcp_sa
+        content {
+          secret_id   = secrets.value.id
+          secret_name = secrets.value.name
+          file_name   = "/run/secrets/gcp-mcp-sa.json"
+          file_uid    = "0"
+          file_gid    = "0"
+          file_mode   = 256 # 0400 (decimal); container runs as root
+        }
+      }
+
+      # Start the orchestrator that spawns all 6 MCPs and bridges them to HTTP
       # Use full path since Swarm doesn't inherit WORKDIR from Dockerfile
       command = ["node"]
       args    = ["/app/orchestrator.js"]
 
-      # 1Password Service Account token for `op mcp server` (onepassword MCP).
-      # Other MCPs may also use credentials if OP_SERVICE_ACCOUNT_TOKEN is available.
+      # Credentials below are passed to the container only; orchestrator.js hands each
+      # child just its own variable(s) (per-child env allowlist). The 1Password service
+      # account token reaches only `onepassword-mcp-server@0.5.4` (onepassword MCP).
       env = merge(
         {
-          "TZ"                        = "America/Edmonton"
-          "NODE_ENV"                  = "production"
-          "DEBUG"                     = "mcp-unified:*"  # Enable debug logs for troubleshooting
+          "TZ"       = "America/Edmonton"
+          "NODE_ENV" = "production"
+          # DEBUG is deliberately unset: "mcp-unified:*" logged JSON-RPC payloads (secrets).
+          # To get diagnostics back, the orchestrator must first support a namespace that
+          # excludes data (e.g. mcp-unified:meta); only then set DEBUG to that.
+          "MCP_WORKSPACE_DIR" = "/workspace"
+          "DOCKER_HOST"       = "unix:///var/run/docker.sock"
         },
+        # --- azure MCP: DISABLED (user has an Azure DevOps account issue; re-enable later) ---
+        # Uncomment this block and the `azure` target in agentgateway.yaml plus the
+        # `id: 'azure'` entry in orchestrator.js to turn it back on. Credentials come from
+        # var.azure_devops_org/_email/_pat.
+        # (var.azure_devops_org == "" || var.azure_devops_email == "" || var.azure_devops_pat == "") ? {} : {
+        #   "AZURE_DEVOPS_ORG"   = var.azure_devops_org
+        #   "AZURE_DEVOPS_EMAIL" = var.azure_devops_email
+        #   "AZURE_DEVOPS_PAT"   = var.azure_devops_pat
+        # },
+        # GCP MCP: only when the secret file exists.
+        var.gcp_service_account_json == "" ? {} : { "GOOGLE_APPLICATION_CREDENTIALS" = "/run/secrets/gcp-mcp-sa.json" },
         # Only set OP_SERVICE_ACCOUNT_TOKEN when a token is supplied (default is "").
         # An empty token won't break startup, but 1Password MCP will fail when called.
         var.op_service_account_token == "" ? {} : { "OP_SERVICE_ACCOUNT_TOKEN" = var.op_service_account_token },
+        # NOTE: ENABLED_TOOLGROUPS / DANGEROUSLY_SKIP_ELICITATIONS are deliberately NOT set
+        # here: they are hard-coded in orchestrator.js (readonly / skip) so a stray env var
+        # cannot widen the surface (an unrecognised tool-group value enables everything).
+        # The headless bridge has no elicitation channel; the service account's own vault
+        # permissions are the actual boundary. Scope it to a read-only vault.
       )
     }
 
