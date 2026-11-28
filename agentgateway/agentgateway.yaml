@@ -111,7 +111,7 @@ llm:
             - name: daily-usage-cap
               limit:
                 unit: USD
-                amount: 2
+                amount: 5
               window:
                 rolling: 1d
               onBudgetExceeded: Audit
@@ -136,7 +136,7 @@ llm:
             - name: daily-usage-cap
               limit:
                 unit: USD
-                amount: 2
+                amount: 5
               window:
                 rolling: 1d
               onBudgetExceeded: Audit
@@ -257,24 +257,38 @@ llm:
     - name: openai/*
       provider:
         reference: openrouter
+      transformation:
+          model: llmRequest.model.stripPrefix("openai/")
     - name: anthropic/*
       provider:
         reference: openrouter
+      transformation:
+          model: llmRequest.model.stripPrefix("anthropic/")
     - name: google/*
       provider:
         reference: openrouter
+      transformation:
+          model: llmRequest.model.stripPrefix("google/")
     - name: z-ai/*
       provider:
         reference: openrouter
+      transformation:
+          model: llmRequest.model.stripPrefix("z-ai/")
     - name: xiaomi/*
       provider:
         reference: openrouter
+      transformation:
+          model: llmRequest.model.stripPrefix("xiaomi/")
     - name: minimax/*
       provider:
         reference: openrouter
-    - name: meta-llama/*
+      transformation:
+          model: llmRequest.model.stripPrefix("minimax/")
+    - name: meta/*
       provider:
         reference: openrouter
+      transformation:
+          model: llmRequest.model.stripPrefix("meta/")
     - name: lms/*
       provider:
         reference: llm-studio
