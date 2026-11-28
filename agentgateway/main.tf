@@ -100,6 +100,13 @@ variable "terraform_cloud_token" {
   default     = ""
 }
 
+variable "op_service_account_token" {
+  description = "1Password Service Account token for mcp-unified (op mcp server)"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
 # 1. Config files as Swarm configs, from the repo.
 # They used to come from an NFS share mounted at /config. A slow or unreachable NFS
 # server blocked container start (task stuck in "Starting", no logs, port refused).
@@ -487,6 +494,66 @@ resource "docker_service" "mcp_context7" {
 
     networks_advanced {
       id = docker_network.mcp_net.id
+    }
+
+    restart_policy {
+      condition = "any"
+      delay     = "10s"
+      window    = "1m"
+    }
+
+    placement {
+      constraints = ["node.hostname == softcraftscarlet"]
+    }
+  }
+
+  mode {
+    replicated {
+      replicas = 1
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [task_spec[0].placement[0].platforms]
+  }
+}
+
+# 3d. mcp-unified Service
+# Runs all 7 new MCPs (filesystem, drawio, awsdocs, onepassword, docker, gcp, azure)
+# as stdio subprocesses with pm2 lifecycle management, exposed via HTTP bridges on ports 8081-8087.
+#
+# No ports are published to Swarm ingress; MCPs are accessed internally via mcp-net overlay.
+# agentgateway connects to mcp-unified:8081, mcp-unified:8082, ... mcp-unified:8087 (service DNS).
+#
+# The container requires OP_SERVICE_ACCOUNT_TOKEN for 1Password MCP authentication.
+resource "docker_service" "mcp_unified" {
+  name = "mcp-unified"
+
+  task_spec {
+    networks_advanced {
+      id = docker_network.mcp_net.id
+    }
+
+    container_spec {
+      image = "murpheux/mcp-unified:latest"
+
+      # Start the pm2-managed orchestrator that spawns all 7 MCPs and bridges them to HTTP
+      # Use full path since Swarm doesn't inherit WORKDIR from Dockerfile
+      command = ["node"]
+      args    = ["/app/orchestrator.js"]
+
+      # 1Password Service Account token for `op mcp server` (onepassword MCP).
+      # Other MCPs may also use credentials if OP_SERVICE_ACCOUNT_TOKEN is available.
+      env = merge(
+        {
+          "TZ"                        = "America/Edmonton"
+          "NODE_ENV"                  = "production"
+          "DEBUG"                     = "mcp-unified:*"  # Enable debug logs for troubleshooting
+        },
+        # Only set OP_SERVICE_ACCOUNT_TOKEN when a token is supplied (default is "").
+        # An empty token won't break startup, but 1Password MCP will fail when called.
+        var.op_service_account_token == "" ? {} : { "OP_SERVICE_ACCOUNT_TOKEN" = var.op_service_account_token },
+      )
     }
 
     restart_policy {

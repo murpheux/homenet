@@ -357,10 +357,34 @@ mcp:
           remove:
             - authorization
 
-    # AWS Docs - Requires uvx (Python + Rust toolchain) not in stock image
-    # Skipped for now; can be added later with custom image if needed
-    # - name: awsdocs
-    #   stdio:
-    #     cmd: uvx
-    #     args:
-    #       - awslabs.aws-documentation-mcp-server@latest
+    # mcp-unified Service (single container running 7 MCPs as stdio subprocesses with pm2)
+    # Each MCP is exposed on its own HTTP port (8088-8094) via stdio→HTTP bridges.
+    # Service hostname: mcp-unified (Swarm DNS on mcp-net overlay)
+
+    - name: filesystem
+      mcp:
+        host: http://mcp-unified:8088/mcp
+
+    - name: drawio
+      mcp:
+        host: http://mcp-unified:8089/mcp
+
+    - name: awsdocs
+      mcp:
+        host: http://mcp-unified:8090/mcp
+
+    - name: onepassword
+      mcp:
+        host: http://mcp-unified:8091/mcp
+
+    - name: docker
+      mcp:
+        host: http://mcp-unified:8092/mcp
+
+    - name: gcp
+      mcp:
+        host: http://mcp-unified:8093/mcp
+
+    - name: azure
+      mcp:
+        host: http://mcp-unified:8094/mcp

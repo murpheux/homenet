@@ -1,0 +1,58 @@
+version: '3.8'
+
+services:
+  # Local test: runs mcp-unified container on localhost
+  # Exposes all 7 MCPs on ports 8081-8087
+  mcp-unified:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mcp-unified-test
+    image: murpheux/mcp-unified:latest
+    environment:
+      TZ: America/Edmonton
+      NODE_ENV: development
+      DEBUG: "mcp-unified:*"
+      # 1Password Service Account token (optional for testing)
+      # Set if testing onepassword MCP, e.g.:
+      # OP_SERVICE_ACCOUNT_TOKEN: "your-token-here"
+    ports:
+      # Map container ports (8088-8094) to host ports (8071-8077)
+      # Host:Container mapping
+      - "8071:8088"  # filesystem    (host:8071 → container:8088)
+      - "8072:8089"  # drawio        (host:8072 → container:8089)
+      - "8073:8090"  # awsdocs       (host:8073 → container:8090)
+      - "8074:8091"  # onepassword   (host:8074 → container:8091)
+      - "8075:8092"  # docker        (host:8075 → container:8092)
+      - "8076:8093"  # gcp           (host:8076 → container:8093)
+      - "8077:8094"  # azure         (host:8077 → container:8094)
+    healthcheck:
+      # Test against container port 8088 (filesystem MCP)
+      test: ["CMD", "curl", "-f", "http://localhost:8088/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    # Uncomment for debugging
+    # stdin_open: true
+    # tty: true
+    # command: bash  # Override to debug
+
+# Optional: add agentgateway for full integration testing
+# (requires ANTHROPIC_API_KEY and other env vars)
+# agentgateway:
+#   image: cr.agentgateway.dev/agentgateway:v1.7.0
+#   container_name: agentgateway-test
+#   ports:
+#     - "9443:9443"
+#     - "8080:8080"
+#   environment:
+#     TZ: America/Edmonton
+#     ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+#     # ... other provider keys
+#   volumes:
+#     - ./agentgateway.yaml:/config/agentgateway.yaml:ro
+#     - ./base-costs.json:/config/base-costs.json:ro
+#   depends_on:
+#     mcp-unified:
+#       condition: service_healthy

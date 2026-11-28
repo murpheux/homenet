@@ -1,0 +1,7 @@
+machine:
+  network:
+    interfaces:
+      - interface: ens160
+        dhcp: true
+        vip:
+          ip: 10.10.2.15
