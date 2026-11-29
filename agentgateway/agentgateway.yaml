@@ -140,6 +140,78 @@ llm:
               window:
                 rolling: 1d
               onBudgetExceeded: Audit
+    # Local (in-process) rate limits, v1.7 token buckets. Each rule is evaluated independently and a
+    # request must pass all of them. `key` is a CEL expression: one bucket per distinct value.
+    # apiKey.name is the metadata.name of the matched key above (per client; `user` is shared by
+    # several clients, so it would pool them). Limits are per gateway instance (single replica).
+    # Requests with an empty/unevaluable key share one bucket.
+    localRateLimit:
+      # Per client: 60 requests/min burst, refilled at 60 per minute.
+      - type: requests
+        key: apiKey.name
+        maxTokens: 60
+        tokensPerFill: 60
+        fillInterval: 60s
+      # Per client: 500k LLM tokens/hour.
+      - type: tokens
+        key: apiKey.name
+        maxTokens: 500000
+        tokensPerFill: 500000
+        fillInterval: 1h
+    # Remote (Envoy RLS gRPC) rate limit: per-key daily quotas, durable via Valkey.
+    # failOpen: if ratelimit service is down, requests still succeed (no 500s).
+    # Descriptors match ratelimit/config.yaml: domain=agentgateway-llm, keys=kind+api_key.
+    remoteRateLimit:
+      host: ratelimit:8081
+      domain: agentgateway-llm
+      failureMode: failOpen
+      policies:
+        tcp:
+          connectTimeout: 1s
+        http:
+          requestTimeout: 1s
+      descriptors:
+        # Request rate limit: keyed by kind=requests + api_key (client name)
+        - type: requests
+          entries:
+            - key: kind
+              value: '"requests"'
+            - key: api_key
+              value: apiKey.name
+        # Token rate limit: keyed by kind=tokens + api_key (client name)
+        - type: tokens
+          entries:
+            - key: kind
+              value: '"tokens"'
+            - key: api_key
+              value: apiKey.name
+    # CORS for home network clients on 10.10.2.0/24.
+    # Allows preflight OPTIONS, caches for 10 minutes.
+    cors:
+      allowOrigins:
+        - "http://10.10.2.*"
+        - "https://10.10.2.*"
+        - "http://scarlet:*"
+        - "https://scarlet:*"
+        - "http://scarlet.local:*"
+        - "https://scarlet.local:*"
+      allowMethods:
+        - GET
+        - POST
+        - OPTIONS
+        - PUT
+        - DELETE
+      allowHeaders:
+        - authorization
+        - content-type
+        - x-request-id
+      exposeHeaders:
+        - x-ratelimit-remaining
+        - x-ratelimit-reset
+        - x-envoy-ratelimited
+        - x-request-id
+      allowCredentials: false
+      maxAge: 10m
     guardrails:
       request:
         # scope pinned to the v1.5/v1.6 default. Adding toolOutput to the reject guard catches

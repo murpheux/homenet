@@ -1,0 +1,18 @@
+domain: agentgateway-llm
+descriptors:
+  - key: kind
+    value: requests
+    descriptors:
+      - { key: api_key, value: admin,            rate_limit: { unlimited: true } }
+      - { key: api_key, value: openclaw-gw-user, rate_limit: { unit: hour, requests_per_unit: 300 } }
+      - { key: api_key, value: ai-asst-gw-user,  rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: opencode-gw-user, rate_limit: { unit: hour, requests_per_unit: 2000 } }
+      - { key: api_key,                          rate_limit: { unit: hour, requests_per_unit: 2000 } }  # default
+  - key: kind
+    value: tokens
+    descriptors:
+      - { key: api_key, value: admin,            rate_limit: { unlimited: true } }
+      - { key: api_key, value: openclaw-gw-user, rate_limit: { unit: day, requests_per_unit: 2000000 } }
+      - { key: api_key, value: ai-asst-gw-user,  rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: opencode-gw-user, rate_limit: { unit: day, requests_per_unit: 50000000 } }
+      - { key: api_key,                          rate_limit: { unit: day, requests_per_unit: 50000000 } }  # default

@@ -388,6 +388,10 @@ resource "docker_service" "agentgateway" {
     networks_advanced {
       id = docker_network.mcp_unified_net.id
     }
+    # ratelimit-net: remote rate limit service (gRPC :8081).
+    networks_advanced {
+      id = docker_network.ratelimit_net.id
+    }
   }
 
   mode {
@@ -420,6 +424,147 @@ resource "docker_service" "agentgateway" {
   }
 
   depends_on = [null_resource.agentgateway_state_perms]
+}
+
+# ============================================================================
+# 2b. Remote rate limit (Phase 2): envoyproxy/ratelimit + Valkey
+# ============================================================================
+# Both networks are internal: no published ports. The gateway reaches only the
+# ratelimit service (ratelimit-net); only ratelimit reaches Valkey (ratelimit-redis-net).
+resource "docker_network" "ratelimit_net" {
+  name     = "ratelimit-net"
+  driver   = "overlay"
+  internal = true
+}
+
+resource "docker_network" "ratelimit_redis_net" {
+  name     = "ratelimit-redis-net"
+  driver   = "overlay"
+  internal = true
+}
+
+# Content-hashed like agentgateway_yaml: a changed file creates a new config and rolls the service.
+resource "docker_config" "ratelimit_config_yaml" {
+  name = "ratelimit_config_yaml_${substr(filesha256("${path.module}/ratelimit/config.yaml"), 0, 12)}"
+  data = filebase64("${path.module}/ratelimit/config.yaml")
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+# Valkey (Redis-compatible), ephemeral 64MB cache: counters may be lost on restart.
+resource "docker_service" "ratelimit_redis" {
+  name = "ratelimit-redis"
+
+  task_spec {
+    container_spec {
+      # TODO: pin by digest (image = "valkey/valkey:8-alpine@sha256:<digest>"); tag-only images diff forever.
+      image = "valkey/valkey:8-alpine"
+      args  = ["--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "volatile-lru"]
+
+      healthcheck {
+        test     = ["CMD", "valkey-cli", "ping"]
+        interval = "10s"
+        timeout  = "3s"
+        retries  = 3
+      }
+    }
+
+    restart_policy {
+      condition = "any"
+      delay     = "10s"
+      window    = "1m"
+    }
+
+    placement {
+      constraints = ["node.hostname == softcraftscarlet"]
+    }
+
+    networks_advanced {
+      id = docker_network.ratelimit_redis_net.id
+    }
+  }
+
+  mode {
+    replicated {
+      replicas = 1
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [task_spec[0].placement[0].platforms]
+  }
+}
+
+resource "docker_service" "ratelimit" {
+  name = "ratelimit"
+
+  task_spec {
+    container_spec {
+      # TODO: pin by digest (image = "envoyproxy/ratelimit:master@sha256:<digest>"); tag-only images diff forever.
+      image   = "envoyproxy/ratelimit:master"
+      command = ["/bin/ratelimit"]
+
+      env = {
+        "USE_STATSD"             = "false"
+        "LOG_FORMAT"             = "json"
+        "REDIS_SOCKET_TYPE"      = "tcp"
+        "REDIS_URL"              = "ratelimit-redis:6379"
+        "RUNTIME_ROOT"           = "/data"
+        "RUNTIME_SUBDIRECTORY"   = "ratelimit"
+        "RUNTIME_WATCH_ROOT"     = "false"
+        "RUNTIME_IGNOREDOTFILES" = "true"
+      }
+
+      # file_mode is decimal: 292 = 0444.
+      configs {
+        config_id   = docker_config.ratelimit_config_yaml.id
+        config_name = docker_config.ratelimit_config_yaml.name
+        file_name   = "/data/ratelimit/config/config.yaml"
+        file_mode   = 292
+      }
+
+      healthcheck {
+        test     = ["CMD", "curl", "-f", "http://localhost:8080/healthcheck"]
+        interval = "10s"
+        timeout  = "3s"
+        retries  = 3
+      }
+    }
+
+    restart_policy {
+      condition = "any"
+      delay     = "10s"
+      window    = "1m"
+    }
+
+    placement {
+      constraints = ["node.hostname == softcraftscarlet"]
+    }
+
+    networks_advanced {
+      id = docker_network.ratelimit_net.id
+    }
+    networks_advanced {
+      id = docker_network.ratelimit_redis_net.id
+    }
+  }
+
+  mode {
+    replicated {
+      replicas = 1
+    }
+  }
+
+  # DNS round-robin: no VIP, so a missing task fails fast instead of black-holing.
+  endpoint_spec {
+    mode = "dnsrr"
+  }
+
+  lifecycle {
+    ignore_changes = [task_spec[0].placement[0].platforms]
+  }
 }
 
 # ============================================================================
