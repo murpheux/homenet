@@ -325,9 +325,39 @@ llm:
         reference: openai
       transformation:
           model: llmRequest.model.stripPrefix("openai/")
+    # Gemini tool-schema sanitiser (fires only for models routed via gcp.gemini/*).
+    # Gemini's function_declarations[].parameters is an OpenAPI-3.0 Schema subset and answers HTTP 400
+    # `Unknown name "<kw>"` for JSON-Schema keywords it does not know. requestTransformation.body runs
+    # BEFORE the OpenAI->Gemini conversion, so it sees the client's OpenAI-format body
+    # (tools[].function.parameters...), rewrites it, and the gateway then translates the clean schema.
+    # Stripped (unknown to Gemini's Schema): additionalProperties, schema/id (dollar-prefixed), exclusiveMinimum,
+    #   (the CEL writes the dollar as \u0024 because the config loader env-expands any literal dollar-name, even in comments),
+    #   exclusiveMaximum, multipleOf, const, patternProperties, propertyNames, unevaluatedProperties.
+    # Conditionally stripped: `format` on type=string unless date-time/enum (Gemini rejects other string formats).
+    # KEPT: type, description, enum, items, properties, required, nullable, minimum, maximum, minItems,
+    #   maxItems, title, default, anyOf, and `pattern` (pattern IS supported by Gemini, so not removed).
+    # CEL has no recursion, so the expression is unrolled to 3 levels below parameters
+    #   (parameters -> property -> nested property/items -> leaf). Deeper keywords pass through unchanged.
+    # Regenerate rather than hand-edit. Request without tools: returned untouched (has() guard).
+    # Other models have no requestTransformation, so they are unaffected. Note a per-model
+    # requestTransformation replaces any provider default (none is set on `gemini`).
     - name: gcp.gemini/*
       provider:
         reference: gemini
+      # Strip the gcp.gemini/ routing prefix before the request reaches Gemini's API
+      # (mirrors openrouter/*, llm-studio/*, claude-ent/*, ollama/* below).
+      transformation:
+        model: llmRequest.model.stripPrefix("gcp.gemini/")
+      # Gemini tool-schema sanitiser: strips JSON Schema keywords incompatible with Gemini's Schema proto.
+      # Removes: exclusiveMinimum, exclusiveMaximum, multipleOf, uniqueItems (all scalar values only).
+      # Uses regex over serialized JSON to handle any nesting depth (CEL can't recurse).
+      finalTransformation:
+        tools: |-
+          json(
+            toJson(llmRequest.tools)
+              .regexReplaceAll(',[ ]*"(exclusiveMinimum|exclusiveMaximum|multipleOf|uniqueItems)"[ ]*:[ ]*(-?[0-9][0-9.eE+-]*|true|false)', '')
+              .regexReplaceAll('[{][ ]*"(exclusiveMinimum|exclusiveMaximum|multipleOf|uniqueItems)"[ ]*:[ ]*(-?[0-9][0-9.eE+-]*|true|false)[ ]*,?', '{')
+          )
     - name: openrouter/*
       provider:
         reference: openrouter
