@@ -248,60 +248,34 @@ llm:
     - name: claude-*
       provider:
         reference: anthropic
-    - name: gpt-*
-      provider:
-        reference: openai
-    - name: gemini-*
-      provider:
-        reference: gemini
     - name: openai/*
       provider:
-        reference: openrouter
+        reference: openai
       transformation:
           model: llmRequest.model.stripPrefix("openai/")
-    - name: anthropic/*
+    - name: gcp.gemini/*
+      provider:
+        reference: gemini
+    - name: openrouter/*
       provider:
         reference: openrouter
       transformation:
-          model: llmRequest.model.stripPrefix("anthropic/")
-    - name: google/*
-      provider:
-        reference: openrouter
-      transformation:
-          model: llmRequest.model.stripPrefix("google/")
-    - name: z-ai/*
-      provider:
-        reference: openrouter
-      transformation:
-          model: llmRequest.model.stripPrefix("z-ai/")
-    - name: xiaomi/*
-      provider:
-        reference: openrouter
-      transformation:
-          model: llmRequest.model.stripPrefix("xiaomi/")
-    - name: minimax/*
-      provider:
-        reference: openrouter
-      transformation:
-          model: llmRequest.model.stripPrefix("minimax/")
-    - name: meta/*
-      provider:
-        reference: openrouter
-      transformation:
-          model: llmRequest.model.stripPrefix("meta/")
-    - name: lms/*
+          model: llmRequest.model.stripPrefix("openrouter/")
+    - name: llm-studio/*
       provider:
         reference: llm-studio
       transformation:
-        model: llmRequest.model.stripPrefix("lms/")
+        model: llmRequest.model.stripPrefix("llm-studio/")
     - name: claude-ent/*
       provider:
         reference: claude-enterprise
       transformation:
         model: llmRequest.model.stripPrefix("claude-ent/")
-    - name: "*"
+    - name: "ollama/*"
       provider:
         reference: ollama
+      transformation:
+        model: llmRequest.model.stripPrefix("ollama/")
 
   virtualModels:
     - name: ha/claude-sonnet-5-5
