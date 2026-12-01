@@ -35,7 +35,7 @@ resource "docker_network" "openclaw" {
 }
 
 resource "docker_service" "openclaw" {
-  name = "openclaw"
+  name = "softcraftra"
 
   task_spec {
     container_spec {
@@ -87,7 +87,7 @@ resource "docker_service" "openclaw" {
     }
 
     networks_advanced {
-      name = docker_network.openclaw.name
+      id = docker_network.openclaw.id
     }
   }
 

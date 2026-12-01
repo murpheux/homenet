@@ -53,6 +53,26 @@ routes:
         authority:
           port: 9443
         status: 301
+  # Bare (no /v1) OpenAI-style paths are NOT parsed as LLM traffic by v1.7 (upstream issue 4484): they
+  # fall back to passthrough, skipping guardrails and per-model transformations. Reject them with 404 so
+  # clients must use /v1/... (set the client base URL to https://scarlet:9443/v1).
+  - name: reject-bare-llm-paths
+    gateways:
+      - default
+    matches:
+      - path:
+          exact: /responses
+      - path:
+          exact: /chat/completions
+      - path:
+          exact: /completions
+      - path:
+          exact: /embeddings
+      - path:
+          exact: /messages
+    policies:
+      directResponse:
+        status: 404
 
 ui:
   gateways:
@@ -368,6 +388,30 @@ llm:
         reference: llm-studio
       transformation:
         model: llmRequest.model.stripPrefix("llm-studio/")
+      # Warp ("Oz") slimmer: Warp sends a bloated request (developer prompt, ~35 tools, <system-reminder>
+      # blobs). finalTransformation sees the converted chat-completions body (llmRequest.messages/tools).
+      # Warp = a message contains the Oz system prompt, or tools include both run_shell_command and
+      # add_todos. For Warp only: tools -> [], tool_choice/parallel_tool_calls removed, messages -> last
+      # message (Oz prompt text only). Others: fields returned as-is (a failed expression removes the field, so every
+      # branch returns the original). Multi-turn history and tool results are dropped for Warp.
+      finalTransformation:
+        tools: |-
+          (toJson(llmRequest.messages).contains('You are Oz, an AI agent running within Warp') ||
+           (has(llmRequest.tools) && toJson(llmRequest.tools).contains('"run_shell_command"') && toJson(llmRequest.tools).contains('"add_todos"')))
+            ? json('[]') : json(toJson(llmRequest.tools))
+        tool_choice: |-
+          (toJson(llmRequest.messages).contains('You are Oz, an AI agent running within Warp') ||
+           (has(llmRequest.tools) && toJson(llmRequest.tools).contains('"run_shell_command"') && toJson(llmRequest.tools).contains('"add_todos"')))
+            ? fail("remove") : llmRequest.tool_choice
+        parallel_tool_calls: |-
+          (toJson(llmRequest.messages).contains('You are Oz, an AI agent running within Warp') ||
+           (has(llmRequest.tools) && toJson(llmRequest.tools).contains('"run_shell_command"') && toJson(llmRequest.tools).contains('"add_todos"')))
+            ? fail("remove") : llmRequest.parallel_tool_calls
+        # messages: basic CEL only, same json(toJson()) shape as tools. Warp -> last message only.
+        messages: |-
+          toJson(llmRequest.messages).contains('You are Oz, an AI agent running within Warp')
+            ? json(toJson([llmRequest.messages[size(llmRequest.messages) - 1]]))
+            : json(toJson(llmRequest.messages))
     - name: claude-ent/*
       provider:
         reference: claude-enterprise
