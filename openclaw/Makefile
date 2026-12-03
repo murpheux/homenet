@@ -1,7 +1,10 @@
 OP_RUN := op run --env-file=op.env --
 TF     := terraform
 
-.PHONY: init fmt validate lint check-secrets plan apply destroy
+SERVICE ?= softcraftra
+DOCKER  := docker --context murpheux-scarlet
+
+.PHONY: init fmt validate lint check-secrets plan apply destroy status logs
 
 init:
 	$(TF) init -input=false
@@ -27,8 +30,15 @@ plan:
 apply:
 	$(OP_RUN) $(TF) apply -input=false -auto-approve
 
-# Removes the service, overlay network and Docker volume definition. Data on the NFS
-# export is kept, but in-flight state is lost. Prompts for "yes".
+# Task history incl. failure reasons (pause keeps failed tasks).
+status:
+	$(DOCKER) service ps $(SERVICE) --no-trunc
+
+logs:
+	$(DOCKER) service logs --tail 200 --timestamps $(SERVICE)
+
+# Removes the service and overlay network. The local volume on the pinned node is kept.
+# Prompts for "yes".
 destroy:
 	@echo "WARNING: removes the openclaw service and network; gateway goes offline."
 	$(OP_RUN) $(TF) destroy

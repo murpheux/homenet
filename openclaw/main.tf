@@ -9,24 +9,82 @@ locals {
   gateway_auth_mode = coalesce(var.gateway_auth_mode, try(local.config.gateway.auth.mode, null), "token")
   telemetry_enabled = coalesce(var.telemetry_enabled, try(local.config.telemetry.enabled, null), false)
 
-  # Token: TF_VAR_gateway_token (1Password) wins, else the file. Marked sensitive so it is
-  # redacted in plan/apply output (it still lands in state).
-  gateway_token = sensitive(coalesce(var.gateway_token, try(local.config.gateway.auth.token, null)))
+  # Plaintext gateway secret as supplied (1Password via TF_VAR_gateway_token, else the tracked
+  # file fallback). The deployed image rejects any token character outside A-Z a-z 0-9 . _ ~ -
+  # (e.g. ! @ * + / =), so we do NOT pass it through. Instead derive a deterministic 64-char
+  # lowercase-hex token: same 1Password value -> same token on every apply, and the item stays
+  # as-is (no rotation). trimspace() guards against a trailing newline from the secret store.
+  # No try() around the hash on purpose: a null plaintext already fails in coalesce() at plan time,
+  # and swallowing a hashing error would silently omit OPENCLAW_GATEWAY_TOKEN (unauthenticated gateway).
+  gateway_token_plain = coalesce(var.gateway_token, try(local.config.gateway.auth.token, null))
+  gateway_token       = sensitive(sha256(trimspace(local.gateway_token_plain)))
+
+  # Container-internal nginx port (the image honours PORT; default 8080). 18080 avoids confusion
+  # with softcraftchow, which publishes host 8080 on the same node. Unpublished either way.
+  internal_http_port = 18080
+
+  # The image's configure.js/entrypoint.sh exit 1 ("No AI provider API key set") unless at
+  # least one RECOGNISED provider env var is present (OPENAI_API_KEY, ANTHROPIC_API_KEY,
+  # OPENROUTER_API_KEY, ...). AGENTGATEWAY_API_KEY and OPENAI_COMPATIBLE_* are NOT on that
+  # allowlist. OPENAI_API_KEY is therefore set to the literal "gate": a non-secret presence
+  # marker that exists solely to satisfy the allowlist. It must NOT be a real credential, so
+  # nothing can send the gateway key to api.openai.com. The real provider is declared in
+  # OPENCLAW_CONFIG_JSON below and reads ${AGENTGATEWAY_API_KEY}, expanded at runtime.
+  # NODE_EXTRA_CA_CERTS is added only when a CA path is given.
+  env = merge(
+    {
+      "OPENCLAW_GATEWAY_TOKEN" = local.gateway_token
+      "AGENTGATEWAY_API_KEY"   = var.agentgateway_api_key
+      "OPENAI_API_KEY"         = "gate"                      # presence marker only, NOT a credential (see above)
+      "OPENCLAW_PRIMARY_MODEL" = "agentgateway/${var.model}" # pin primary before the image's auto-selection
+      "TZ"                     = "America/Edmonton"
+      "PORT"                   = tostring(local.internal_http_port) # nginx listen port inside the container
+
+      # Browser sidecar contract (see docker_service.browser): CDP is proxied on 9223.
+      "BROWSER_CDP_URL"         = "http://browser:9223"
+      "BROWSER_DEFAULT_PROFILE" = "openclaw"
+
+      # Non-secret settings mirroring openclaw.json (gateway.*, telemetry.*).
+      # The token is deliberately NOT included here; it travels via the env var above.
+      "OPENCLAW_CONFIG_JSON" = jsonencode({
+        models = {
+          mode = "merge"
+          providers = {
+            agentgateway = {
+              baseUrl = var.base_url
+              api     = "openai-completions"
+              apiKey  = "$${AGENTGATEWAY_API_KEY}" # literal ${AGENTGATEWAY_API_KEY}; env-expanded at runtime
+              # Full model list from the tracked config so agent fallbacks (e.g. horus) survive.
+              models = try(local.config.models.providers.agentgateway.models, [{ id = var.model, name = "DeepSeek Flash" }])
+            }
+          }
+        }
+        agents = {
+          defaults = {
+            model = {
+              primary = "agentgateway/${var.model}"
+            }
+          }
+        }
+        telemetry = {
+          enabled = local.telemetry_enabled
+        }
+        gateway = {
+          mode = "local"
+          port = local.gateway_port
+          bind = local.gateway_bind
+          auth = {
+            mode = local.gateway_auth_mode
+          }
+        }
+      })
+    },
+    var.extra_ca_certs_path == null ? {} : { "NODE_EXTRA_CA_CERTS" = var.extra_ca_certs_path },
+  )
 }
 
-# NFS-backed data volume (docker local driver, not a bind mount).
-# NOTE: swarm volumes are per-node; the volume is created on the node(s) running the task.
-# The export on nfs_server_ip must allow the swarm node's address, and
-# ${nfs_base_path}/openclaw must already exist on the share.
-resource "docker_volume" "openclaw_data" {
-  name   = "openclaw_data_nfs"
-  driver = "local"
-  driver_opts = {
-    type   = "nfs"
-    device = "${var.nfs_base_path}/openclaw"
-    o      = var.nfs_mount_opts
-  }
-}
+# OpenClaw data lives in a plain local docker volume on the pinned node (softcraftgru). Swarm
+# creates it on that node when the task starts, so no docker_volume resource is needed for it.
 
 resource "docker_network" "openclaw" {
   name       = "openclaw-net"
@@ -34,49 +92,108 @@ resource "docker_network" "openclaw" {
   attachable = true
 }
 
-resource "docker_service" "openclaw" {
-  name = "softcraftra"
+# The service name MUST stay exactly "browser": the image's nginx hardcodes that upstream host,
+# so it is deliberately not configurable. The profile volume (var.browser_volume_name) is a plain
+# local volume that Swarm creates on target_node when the task starts (like openclaw_state);
+# a docker_volume resource would be created on the manager instead.
+# Mandatory sidecar: the image's generated nginx config has an unconditional
+# `proxy_pass http://browser:3000/` (noVNC) and nginx resolves upstreams at startup, so without
+# a service named exactly "browser" on the shared overlay network openclaw exits 1
+# ("host not found in upstream"). No depends_on in swarm: tasks restart until `browser` resolves.
+resource "docker_service" "browser" {
+  name = "browser"
 
   task_spec {
     container_spec {
-      image = "coollabsio/openclaw:latest"
+      image = var.browser_image
 
       env = {
-        "OPENCLAW_GATEWAY_TOKEN" = local.gateway_token
-        "AGENTGATEWAY_API_KEY"   = var.agentgateway_api_key
-        "TZ"                     = "America/Edmonton"
-
-        # Non-secret settings mirroring openclaw.json (gateway.*, telemetry.*).
-        # The token is deliberately NOT included here; it travels via the env var above.
-        "OPENCLAW_CONFIG_JSON" = jsonencode({
-          telemetry = {
-            enabled = local.telemetry_enabled
-          }
-          gateway = {
-            mode = "local"
-            port = local.gateway_port
-            bind = local.gateway_bind
-            auth = {
-              mode = local.gateway_auth_mode
-            }
-          }
-        })
+        "PUID"       = "1000"
+        "PGID"       = "1000"
+        "TZ"         = "America/Edmonton"
+        "CHROME_CLI" = "--remote-debugging-port=9222"
       }
 
       mounts {
+        target = "/config"
+        source = var.browser_volume_name
+        type   = "volume"
+      }
+
+      # Equivalent of compose `shm_size: 2g`; Chromium needs a large /dev/shm.
+      mounts {
+        target = "/dev/shm"
+        type   = "tmpfs"
+        tmpfs_options {
+          size_bytes = 2147483648
+        }
+      }
+
+      healthcheck {
+        test     = ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/9222' || exit 1"]
+        interval = "5s"
+        timeout  = "5s"
+        retries  = 10
+      }
+    }
+
+    restart_policy {
+      condition = "any"
+      delay     = "5s"
+    }
+
+    networks_advanced {
+      id = docker_network.openclaw.id
+    }
+
+    placement {
+      constraints = ["node.hostname == ${var.target_node}"]
+    }
+  }
+
+  mode {
+    replicated {
+      replicas = 1
+    }
+  }
+
+  update_config {
+    parallelism    = 1
+    delay          = "10s"
+    failure_action = "pause"
+    order          = "stop-first" # single replica on a local volume
+  }
+}
+
+resource "docker_service" "openclaw" {
+  name = var.service_name
+
+  # NOTE: the plan-time token character check was removed on request. The openclaw
+  # entrypoint may exit 1 for tokens with characters outside A-Z a-z 0-9 . _ ~ -
+  # (e.g. base64 +/=); if the service crash-loops, check `make logs` and the token.
+
+  task_spec {
+    container_spec {
+      image = var.image
+
+      env = local.env
+
+      mounts {
         target = "/data"
-        source = docker_volume.openclaw_data.name
+        source = var.volume_name
         type   = "volume"
       }
 
       # Any HTTP response means the gateway is listening (it may answer 401 without a token),
-      # so no -f: only connection failures count as unhealthy.
+      # so no -f: only connection failures count as unhealthy. First start bootstraps a python
+      # venv + linuxbrew into /data, which can take many minutes. A short start_period would let
+      # Swarm mark the task unhealthy and restart it mid-bootstrap, hence 15m.
       healthcheck {
-        test         = ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost:${local.gateway_port}/ || exit 1"]
-        interval     = "30s"
+        test         = ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://localhost:${local.gateway_port}/ || exit 1; curl -sf -o /dev/null --max-time 5 http://localhost:${local.internal_http_port}/browser/ || exit 1"]
+        interval     = "60s"
         timeout      = "10s"
         retries      = 3
-        start_period = "60s"
+        start_period = "15m"
       }
     }
 
@@ -89,6 +206,11 @@ resource "docker_service" "openclaw" {
     networks_advanced {
       id = docker_network.openclaw.id
     }
+
+    # local volume is per node: keep the task on target_node so data stays put
+    placement {
+      constraints = ["node.hostname == ${var.target_node}"]
+    }
   }
 
   mode {
@@ -96,6 +218,9 @@ resource "docker_service" "openclaw" {
       replicas = 1
     }
   }
+
+  # Deploy the browser sidecar first (nginx resolves the `browser` upstream at startup).
+  depends_on = [docker_service.browser]
 
   endpoint_spec {
     ports {
@@ -110,8 +235,9 @@ resource "docker_service" "openclaw" {
   update_config {
     parallelism    = 1
     delay          = "10s"
-    failure_action = "rollback"
-    order          = "stop-first" # single replica on an NFS volume: never run two at once
+    failure_action = "pause" # keep failed tasks and logs inspectable (rollback discards them)
+    monitor        = "5m"
+    order          = "stop-first" # single replica on a local volume: never run two at once
   }
 
   # Traefik (future use):
