@@ -78,6 +78,12 @@ variable "lm_studio_api_key" {
   sensitive   = true
 }
 
+variable "strata_api_key" {
+  description = "Strata API key (strata provider)"
+  type        = string
+  sensitive   = true
+}
+
 # MCP credentials
 variable "session_key" {
   description = "64-hex-character AES-256-GCM key for agentgateway MCP session IDs (openssl rand -hex 32)."
@@ -287,6 +293,7 @@ resource "docker_service" "agentgateway" {
           "GEMINI_API_KEY"            = var.gemini_api_key
           "CLAUDE_ENTERPRISE_API_KEY" = var.claude_enterprise_api_key
           "LM_STUDIO_API_KEY"         = var.lm_studio_api_key
+          "STRATA_API_KEY"            = var.strata_api_key
           # GITHUB_PAT feeds mcp.targets.github.policies.backendAuth via $GITHUB_PAT expansion in agentgateway.yaml
           "GITHUB_PAT" = var.github_pat
         },

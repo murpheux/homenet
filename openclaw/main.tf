@@ -16,6 +16,23 @@ locals {
   # as-is (no rotation). trimspace() guards against a trailing newline from the secret store.
   # No try() around the hash on purpose: a null plaintext already fails in coalesce() at plan time,
   # and swallowing a hashing error would silently omit OPENCLAW_GATEWAY_TOKEN (unauthenticated gateway).
+  # The whole openclaw.json is shipped to the container as the image's base config layer
+  # (/app/config/openclaw.json, see docker_config.openclaw_json). Secrets must not travel in a Swarm
+  # config (stored in cluster state), so the plaintext gateway.auth.token is stripped (the token
+  # arrives via OPENCLAW_GATEWAY_TOKEN, hashed) and the runtime-only meta/wizard blocks are dropped.
+  # Channel/provider secrets in the file are SecretRefs (no plaintext) and resolve from env vars.
+  config_shipped = {
+    for k, v in merge(local.config, {
+      gateway = merge(try(local.config.gateway, {}), {
+        auth = { for ak, av in try(local.config.gateway.auth, {}) : ak => av if ak != "token" }
+      })
+    }) : k => v if !contains(["meta", "wizard"], k)
+  }
+
+  # Primary model: the file wins (so the deployed default matches openclaw.json); var.model is only
+  # the fallback when the file has none.
+  primary_model = try(local.config.agents.defaults.model.primary, "agentgateway/${var.model}")
+
   gateway_token_plain = coalesce(var.gateway_token, try(local.config.gateway.auth.token, null))
   gateway_token       = sensitive(sha256(trimspace(local.gateway_token_plain)))
 
@@ -33,12 +50,14 @@ locals {
   # NODE_EXTRA_CA_CERTS is added only when a CA path is given.
   env = merge(
     {
-      "OPENCLAW_GATEWAY_TOKEN" = local.gateway_token
-      "AGENTGATEWAY_API_KEY"   = var.agentgateway_api_key
-      "OPENAI_API_KEY"         = "gate"                      # presence marker only, NOT a credential (see above)
-      "OPENCLAW_PRIMARY_MODEL" = "agentgateway/${var.model}" # pin primary before the image's auto-selection
-      "TZ"                     = "America/Edmonton"
-      "PORT"                   = tostring(local.internal_http_port) # nginx listen port inside the container
+      "OPENCLAW_GATEWAY_TOKEN"       = local.gateway_token
+      "AGENTGATEWAY_API_KEY"         = var.agentgateway_api_key
+      "OPENAI_API_KEY"               = "gate"              # presence marker only, NOT a credential (see above)
+      "OPENCLAW_PRIMARY_MODEL"       = local.primary_model # from openclaw.json; pins primary before the image's auto-selection
+      "TZ"                           = "America/Edmonton"
+      "PORT"                         = tostring(local.internal_http_port) # nginx listen port inside the container
+      "NODE_TLS_REJECT_UNAUTHORIZED" = "0"
+
 
       # Browser sidecar contract (see docker_service.browser): CDP is proxied on 9223.
       "BROWSER_CDP_URL"         = "http://browser:9223"
@@ -62,7 +81,7 @@ locals {
         agents = {
           defaults = {
             model = {
-              primary = "agentgateway/${var.model}"
+              primary = local.primary_model
             }
           }
         }
@@ -80,11 +99,45 @@ locals {
       })
     },
     var.extra_ca_certs_path == null ? {} : { "NODE_EXTRA_CA_CERTS" = var.extra_ca_certs_path },
+    # Channel tokens: the file's SecretRefs resolve from these env vars. Set only when provided
+    # (TF_VAR_* from op.env), so an unset one is simply absent instead of an empty string.
+    { for k, v in {
+      "TELEGRAM_BOT_TOKEN" = var.telegram_bot_token
+      "SLACK_BOT_TOKEN"    = var.slack_bot_token
+      "SLACK_APP_TOKEN"    = var.slack_app_token
+      "DISCORD_BOT_TOKEN"  = var.discord_bot_token
+    } : k => v if v != null },
   )
 }
 
 # OpenClaw data lives in a plain local docker volume on the pinned node (softcraftgru). Swarm
 # creates it on that node when the task starts, so no docker_volume resource is needed for it.
+
+# Workspace markdown files (./workspace/*.md) delivered as Swarm configs: read-only files that
+# reach whichever node runs the task. Configs are immutable, so the name carries a content hash;
+# editing a file creates a new config, repoints the service, then removes the old one.
+resource "docker_config" "workspace" {
+  for_each = var.workspace_files
+
+  name = "openclaw-ws-${replace(lower(each.value), ".", "-")}-${substr(filesha256("${path.module}/workspace/${each.value}"), 0, 8)}"
+  data = base64encode(file("${path.module}/workspace/${each.value}"))
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+# The repo's .openclaw/openclaw.json (sanitized, see local.config_shipped) as the image's custom
+# base config. The image merges it UNDER persisted state and env overrides, so keys already
+# persisted in /data/.openclaw/openclaw.json from earlier deploys still win over this file.
+resource "docker_config" "openclaw_json" {
+  name = "openclaw-json-${substr(sha256(jsonencode(local.config_shipped)), 0, 8)}"
+  data = base64encode(jsonencode(local.config_shipped))
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
 
 resource "docker_network" "openclaw" {
   name       = "openclaw-net"
@@ -182,6 +235,28 @@ resource "docker_service" "openclaw" {
         target = "/data"
         source = var.volume_name
         type   = "volume"
+      }
+
+      configs {
+        config_id   = docker_config.openclaw_json.id
+        config_name = docker_config.openclaw_json.name
+        file_name   = "/app/config/openclaw.json" # image default for OPENCLAW_CUSTOM_CONFIG
+        file_uid    = "0"
+        file_gid    = "0"
+        file_mode   = 292 # 0o444
+      }
+
+      # Read-only workspace files (Swarm configs) layered over the /data volume.
+      dynamic "configs" {
+        for_each = docker_config.workspace
+        content {
+          config_id   = configs.value.id
+          config_name = configs.value.name
+          file_name   = "${var.workspace_dir}/${configs.key}"
+          file_uid    = "0"
+          file_gid    = "0"
+          file_mode   = 292 # 0o444: world-readable, not writable
+        }
       }
 
       # Any HTTP response means the gateway is listening (it may answer 401 without a token),

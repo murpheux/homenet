@@ -94,3 +94,44 @@ variable "access_host" {
   type        = string
   default     = "scarlet"
 }
+
+variable "workspace_dir" {
+  description = "Agent workspace directory INSIDE the container (agents.defaults.workspace)."
+  type        = string
+  default     = "/data/workspace"
+}
+
+variable "workspace_files" {
+  description = "Markdown files from ./workspace mounted read-only into workspace_dir as Swarm configs. Empty set = none."
+  type        = set(string)
+  default     = ["AGENTS.md", "IDENTITY.md", "SOUL.md", "USER.md"]
+}
+
+# Channel tokens referenced by SecretRefs in openclaw.json. Supply via op.env (TF_VAR_*); null = not set.
+variable "telegram_bot_token" {
+  description = "TELEGRAM_BOT_TOKEN for channels.telegram.botToken. From 1Password."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "slack_bot_token" {
+  description = "SLACK_BOT_TOKEN (xoxb-...) for channels.slack.botToken. From 1Password."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "slack_app_token" {
+  description = "SLACK_APP_TOKEN (xapp-...) for channels.slack.appToken. From 1Password."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "discord_bot_token" {
+  description = "DISCORD_BOT_TOKEN for channels.discord.token. From 1Password."
+  type        = string
+  default     = null
+  sensitive   = true
+}

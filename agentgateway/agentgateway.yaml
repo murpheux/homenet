@@ -110,6 +110,7 @@ llm:
             user: standard
             name: openclaw-gw-user
           allowedModels:
+            - strata/*
             - deepseek-flash
             - anthropic/claude-haiku-5.5
           budgets:
@@ -306,6 +307,14 @@ llm:
       params:
         baseUrl: http://10.10.2.100:8288/v1
         apiKey: $LM_STUDIO_API_KEY
+    - name: strata
+      provider:
+        custom:
+          formats:
+            - type: completions
+      params:
+        baseUrl: http://10.10.2.100:8080/v1
+        apiKey: $STRATA_API_KEY
 
   models:
     # Failover backends for ha/claude-sonnet-5-5. Listed first so no wildcard can catch them.
@@ -422,6 +431,11 @@ llm:
         reference: ollama
       transformation:
         model: llmRequest.model.stripPrefix("ollama/")
+    - name: "strata/*"
+      provider:
+        reference: strata
+      transformation:
+        model: llmRequest.model.stripPrefix("strata/")
 
   virtualModels:
     - name: ha/claude-sonnet-5-5

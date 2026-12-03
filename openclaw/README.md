@@ -148,3 +148,12 @@ docker --context murpheux-scarlet exec <task-container> node -e 'const c=require
 - `make check-secrets` reports shape only (length, whitespace, duplicates), never values.
 - `op.env`, `.env` and any local state are git-ignored. Terraform state (HCP workspace) contains the env values in plaintext: restrict workspace access.
 - Service env vars are visible to anyone with `docker service inspect` on the manager.
+
+## Workspace files
+
+`workspace/*.md` (`AGENTS.md`, `IDENTITY.md`, `SOUL.md`, `USER.md`) are delivered to the agent workspace
+(`var.workspace_dir`, default `/data/workspace`) as read-only Swarm configs (`docker_config.workspace`), mounted
+over the `/data` volume with mode 0444. The agent and Control UI cannot edit them: change the file in the repo,
+then `make plan && make apply` (the config name includes a content hash; the task restarts, stop-first).
+Contents are stored in Swarm cluster state, so keep secrets out of these files. Add or remove files via `workspace_files`.
+Verify: `docker exec <task container> ls -l /data/workspace`.
