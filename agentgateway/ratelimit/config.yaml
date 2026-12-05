@@ -6,6 +6,20 @@ descriptors:
       - { key: api_key, value: admin,            rate_limit: { unlimited: true } }
       - { key: api_key, value: openclaw-gw-user, rate_limit: { unit: hour, requests_per_unit: 300 } }
       - { key: api_key, value: ai-asst-gw-user,  rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: pi-gw-user,       rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: codex-gw-user,    rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: cline-gw-user,    rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: omp-gw-user,      rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: kimi-gw-user,     rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: kilo-gw-user,     rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: kiro-gw-user,     rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: qwen-gw-user,     rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: aider-gw-user,    rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: copilot-gw-user,  rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: tau-gw-user,      rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: deepseek-gw-user, rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: agy-gw-user,      rate_limit: { unit: hour, requests_per_unit: 600 } }
+      - { key: api_key, value: hermes-gw-user,   rate_limit: { unit: hour, requests_per_unit: 600 } }
       - { key: api_key, value: opencode-gw-user, rate_limit: { unit: hour, requests_per_unit: 2000 } }
       - { key: api_key,                          rate_limit: { unit: hour, requests_per_unit: 2000 } }  # default
   - key: kind
@@ -14,5 +28,19 @@ descriptors:
       - { key: api_key, value: admin,            rate_limit: { unlimited: true } }
       - { key: api_key, value: openclaw-gw-user, rate_limit: { unit: day, requests_per_unit: 2000000 } }
       - { key: api_key, value: ai-asst-gw-user,  rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: pi-gw-user,       rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: codex-gw-user,    rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: cline-gw-user,    rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: omp-gw-user,      rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: kimi-gw-user,     rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: kilo-gw-user,     rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: kiro-gw-user,     rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: qwen-gw-user,     rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: aider-gw-user,    rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: copilot-gw-user,  rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: tau-gw-user,      rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: deepseek-gw-user, rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: agy-gw-user,      rate_limit: { unit: day, requests_per_unit: 10000000 } }
+      - { key: api_key, value: hermes-gw-user,   rate_limit: { unit: day, requests_per_unit: 10000000 } }
       - { key: api_key, value: opencode-gw-user, rate_limit: { unit: day, requests_per_unit: 50000000 } }
       - { key: api_key,                          rate_limit: { unit: day, requests_per_unit: 50000000 } }  # default

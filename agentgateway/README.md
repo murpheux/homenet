@@ -108,6 +108,17 @@ printf '%s' "$AGENTGATEWAY_API_KEY" | shasum -a 256 | awk '{print "sha256:"$1}'
 
 There is no `key:` fallback; a plaintext key in the config is not an option in this repo.
 
+#### Per-agent client keys (`<agent>-gw-user`)
+
+Each agent client gets its own key, named `<agent>-gw-user`, stored as a field of the 1Password item `private/agent-gateway-api-key` and exposed to Terraform as `TF_VAR_<agent>_gw_key` in `op.env`. Rate limits are per client name in `ratelimit/config.yaml`. `scripts/gen-gw-keys.sh` creates the keys (`agw_sk_` plus random url-safe characters), stores them in 1Password, and prints only the `keyHash` YAML snippet (hash and `keyHint`, never the key) to paste into `llm.policies.apiKey.keys`:
+
+```zsh
+bash scripts/gen-gw-keys.sh --dry-run          # preview, no op calls
+bash scripts/gen-gw-keys.sh --apply            # all agents, or pass agent names
+```
+
+`--apply` inserts the entries into `agentgateway.yaml`: full entries (hash, `keyHint`, `allowedModels`, USD 5/day `Audit` budget) after the last `llm.policies.apiKey.keys` entry, and name+user only into the MCP `apiKey` block. It is idempotent (names already present are skipped), writes `agentgateway.yaml.<timestamp>.bak` first, verifies with `yq`, and restores the backup on failure. Without `--apply` the snippet is only printed. Existing 1Password fields are skipped unless `--force` (rotates the key; existing yaml entries are not rewritten). Afterwards run `make apply`. `--local --yaml=COPY` is a test hook that uses dummy keys and never calls `op`.
+
 ### MCP session key (`SESSION_KEY`)
 
 The gateway encrypts MCP session IDs (`Mcp-Session-Id`) with `SESSION_KEY`. It must be exactly 64 hex chars. Generate it straight into 1Password; the pipeline keeps the value out of argv and shell history:

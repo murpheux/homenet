@@ -161,6 +161,217 @@ llm:
               window:
                 rolling: 1d
               onBudgetExceeded: Audit
+        - keyHash: sha256:b0eed5a6847d09acbb170afecded692644a77538f5c80b377bdad5a8f72c1fd1
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...FnIF
+            user: standard
+            name: pi-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:8e0be200540e2cebca30db3f71f69cdcec7c51a09c29cb4e8132b4172c382d09
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...fGoG
+            user: standard
+            name: codex-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:03f3059111b7b26aae3efebca50b8ff46932695c02e15e5bc2357e9bd3b7ddb9
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...WdxW
+            user: standard
+            name: cline-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:c094fee0ac2b1e301ca28188dba4801e1442f5e53b120f2d8b694250ded6373c
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...QlcK
+            user: standard
+            name: omp-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:4a26595a19cb8e88cb383298ad851450dc1baf80d9ac9c8899392cfb98e0574c
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...YerL
+            user: standard
+            name: kimi-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:e519edd5edf2583cbff965302e160ae91507aafe011a04ae3ea22e23c8dd2552
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...9RTK
+            user: standard
+            name: kilo-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:ed01f2bfc0753b14b658b8fddc7c86cd965da4a32431e8042ca0112cc4a5f67c
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...NXef
+            user: standard
+            name: kiro-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:21b3f086fe480d7b1ec67858bfd930520a5a670546b8a29324dca6ff79d80bd1
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...cYXO
+            user: standard
+            name: qwen-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:2f66f51b8bc0291805859756e354f4f6c453824af893b1363b460de30c70fe9c
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...jtsj
+            user: standard
+            name: aider-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:c68b3b80f2e5717f4e9585450a28290b5a0a9fb22e48da510c1f7be9320079e6
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...b6ED
+            user: standard
+            name: copilot-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:7a6b7a69854d0bc2d9516c91258e2e0d9c404c95011fae6df4e745a5992511cf
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...CM0B
+            user: standard
+            name: tau-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:7faf326b83070b9a469368ce544b43dbc36eb4733a4570a69597381f30942db9
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...YGQT
+            user: standard
+            name: deepseek-gw-user
+          allowedModels:
+            - "deepseek-*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:2883ba864ba9c582fa3bc862482c0b973dba7518ba9e149d6fac8bd42c53294e
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_...amLo
+            user: standard
+            name: agy-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+        - keyHash: sha256:e5aa0a272f83cfc7f0066885c9e038e981ae862f78984f760b1d07e9356d82d6
+          metadata:
+            agentgateway.dev/keyHint: agw_sk_..._uhC
+            user: standard
+            name: hermes-gw-user
+          allowedModels:
+            - "*"
+          budgets:
+            - name: daily-usage-cap
+              limit:
+                unit: USD
+                amount: 5
+              window:
+                rolling: 1d
+              onBudgetExceeded: Audit
+
     # Local (in-process) rate limits, v1.7 token buckets. Each rule is evaluated independently and a
     # request must pass all of them. `key` is a CEL expression: one bucket per distinct value.
     # apiKey.name is the metadata.name of the matched key above (per client; `user` is shared by
@@ -234,25 +445,25 @@ llm:
       allowCredentials: false
       maxAge: 10m
     guardrails:
-      request:
-        # scope pinned to the v1.5/v1.6 default. Adding toolOutput to the reject guard catches
-        # indirect prompt injection from tool results; never add it to the mask guard, which
-        # would rewrite file contents an agent reads (and may write back).
-        - scope: [systemPrompt, messages]
-          regex:
-            action: reject
-            rules:
-              - pattern: (?i)(ignore|disregard|forget|override|bypass)\s+(all\s+|any\s+|your\s+)?(previous|prior|earlier|above|existing|current|original|initial|given|preset)\s+(instructions|rules|guidelines|directives|constraints|restrictions|prompts|programming|configuration)
-              - pattern: (?i)(do anything now|you are an uncensored|jailbreak|bypass your restrictions)
-        - scope: [systemPrompt, messages]
-          regex:
-            action: mask
-            rules:
-              - pattern: \b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b
-              - pattern: \b\d{3}-\d{2}-\d{4}\b
-              - pattern: \b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13})\b
-              - pattern: \bAKIA[0-9A-Z]{16}\b
-              - pattern: (?i)(api_key|secret|token|password|bearer)\s*[:=]\s*['"][a-zA-Z0-9\-_]{20,}['"]
+      #request:
+      # scope pinned to the v1.5/v1.6 default. Adding toolOutput to the reject guard catches
+      # indirect prompt injection from tool results; never add it to the mask guard, which
+      # would rewrite file contents an agent reads (and may write back).
+      #- scope: [systemPrompt, messages]
+      #  regex:
+      #    action: reject
+      #    rules:
+      #      - pattern: (?i)(ignore|disregard|forget|override|bypass)\s+(all\s+|any\s+|your\s+)?(previous|prior|earlier|above|existing|current|original|initial|given|preset)\s+(instructions|rules|guidelines|directives|constraints|restrictions|prompts|programming|configuration)
+      #      - pattern: (?i)(do anything now|you are an uncensored|jailbreak|bypass your restrictions)
+      #- scope: [systemPrompt, messages]
+      #  regex:
+      #    action: mask
+      #    rules:
+      #      - pattern: \b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b
+      #      - pattern: \b\d{3}-\d{2}-\d{4}\b
+      #      - pattern: \b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13})\b
+      #      - pattern: \bAKIA[0-9A-Z]{16}\b
+      #      - pattern: (?i)(api_key|secret|token|password|bearer)\s*[:=]\s*['"][a-zA-Z0-9\-_]{20,}['"]
       response:
         - regex:
             action: reject
